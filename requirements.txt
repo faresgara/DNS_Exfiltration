@@ -1,0 +1,21 @@
+# Python 3.12. Exact versions so Windows (development) and Ubuntu 24.04 (demo) are identical:
+# a model saved with one scikit-learn version may not load with another.
+
+# Packet capture and DNS decoding
+scapy==2.8.0
+dnspython==2.9.2
+
+# Data and machine learning
+pandas==3.1.2
+numpy==2.5.5
+scikit-learn==1.10.0
+joblib==1.6.0
+matplotlib==3.11.2
+
+# Configuration and domain splitting
+PyYAML==6.0.5
+tldextract==5.4.0
+
+# Tests and style
+pytest==9.2.0
+flake8==7.5.0

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dnsexfil"
+version = "0.1.0"
+description = "Passive detector of DNS tunnels, data exfiltration and DGA domains."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12,<3.13"
+# Dependencies are pinned in requirements.txt, the single place where versions are set.
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

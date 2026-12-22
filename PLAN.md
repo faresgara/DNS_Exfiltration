@@ -52,14 +52,14 @@ put `CLAUDE.md` and `PLAN.md` at its root and the PDF at `docs/cahier_des_charge
 > live, pcap and train sub-commands that only print "not implemented yet".
 
 **Tasks**
-- [ ] Folder structure from `CLAUDE.md`, package installable with `pip install -e .`
-- [ ] `requirements.txt` with exact versions
-- [ ] `.gitignore`: `.venv`, `output/`, caches, `data/raw/`
-- [ ] CLI skeleton with `--help`
+- [x] Folder structure from `CLAUDE.md`, package installable with `pip install -e .`
+- [x] `requirements.txt` with exact versions
+- [x] `.gitignore`: `.venv`, `output/`, caches, `data/raw/`
+- [x] CLI skeleton with `--help`
 
 **Automated tests** (`tests/test_cli.py`)
-- [ ] `--help` works for the program and for each sub-command
-- [ ] An unknown sub-command returns a non-zero exit code
+- [x] `--help` works for the program and for each sub-command
+- [x] An unknown sub-command returns a non-zero exit code
 
 **Check it yourself**
 ```powershell

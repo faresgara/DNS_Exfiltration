@@ -1,13 +1,17 @@
-"""Tests for the command-line skeleton (Phase 0)."""
+"""Tests for the command-line interface."""
 
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from dnsexfil.cli import EXIT_NOT_IMPLEMENTED, main
+from lab.generate_pcaps import CaptureSummary
 
 SUB_COMMANDS = ["live", "pcap", "train"]
+
+Generated = tuple[Path, dict[str, CaptureSummary]]
 
 
 def test_program_help_lists_every_sub_command(capsys: pytest.CaptureFixture[str]) -> None:
@@ -43,7 +47,6 @@ def test_missing_sub_command_fails() -> None:
     "argv",
     [
         ["live", "--interface", "eth0"],
-        ["pcap", "capture.pcap"],
         ["train", "--data", "train.csv", "--output", "model.joblib"],
     ],
 )
@@ -52,6 +55,26 @@ def test_sub_commands_are_not_implemented_yet(
 ) -> None:
     assert main(argv) == EXIT_NOT_IMPLEMENTED
     assert "not implemented yet" in capsys.readouterr().err
+
+
+def test_pcap_prints_the_totals(generated: Generated,
+                                capsys: pytest.CaptureFixture[str]) -> None:
+    folder, summaries = generated
+    summary = summaries["mixed.pcap"]
+    assert main(["pcap", str(folder / "mixed.pcap")]) == 0
+    output = capsys.readouterr().out
+    assert f"Packets read:   {summary.packets}" in output
+    assert f"DNS queries:    {len(summary.queries)}" in output
+    assert f"DNS responses:  {len(summary.responses)}" in output
+    assert "Skipped:        0" in output
+
+
+def test_pcap_missing_file_is_one_clear_message(tmp_path: Path,
+                                                capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["pcap", str(tmp_path / "missing.pcap")]) == 1
+    error = capsys.readouterr().err
+    assert "error: File not found" in error
+    assert "Traceback" not in error
 
 
 def test_python_dash_m_runs_the_program() -> None:

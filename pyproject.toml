@@ -17,3 +17,5 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Lets the tests import lab/ (the PCAP generator). The detector in src/ never imports lab/.
+pythonpath = ["."]

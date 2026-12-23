@@ -191,13 +191,17 @@ def test_window_closed_by_the_clock_is_never_opened_again() -> None:
 
 
 def test_clock_is_not_checked_while_packets_are_waiting(generated: Generated) -> None:
-    stop = threading.Event()
-    socket = FakeSocket(mixed_packets(generated)[:50], when_silent=stop.set)
+    stop, all_queued = threading.Event(), threading.Event()
+    socket = FakeSocket(mixed_packets(generated)[:50], when_silent=all_queued.set)
     source = LiveCapture(socket, stop).packets()
-    first = next(source)
-    stop.wait(5)  # the capture thread has now queued everything
-    assert first is not None
-    assert None not in list(source)
+    received = [next(source)]
+    assert all_queued.wait(5)
+    # The analysis is now 49 packets behind, and the capture is still running.
+    received += [next(source) for _ in range(49)]
+    assert None not in received
+    assert next(source) is None  # nothing is waiting any more: the clock can be checked
+    stop.set()
+    assert list(source) == []
 
 
 # --- Stopping -----------------------------------------------------------------------------

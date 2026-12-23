@@ -23,6 +23,10 @@ logger = logging.getLogger(__name__)
 TUNNEL_TYPES = frozenset({"TXT", "NULL"})
 NXDOMAIN = "NXDOMAIN"
 
+# Live mode: a packet captured just before the end of a window reaches the analysis slightly
+# later, so the window stays open a little longer. Must stay far below the 10 s alert limit.
+CLOCK_GRACE_SECONDS = 2.0
+
 # str.isdigit() is also true for "²", "³" and "¹" (bytes 0xB2, 0xB3, 0xB9 read as latin-1),
 # which would count random bytes as digits. Only 0-9 are digits here.
 _DIGITS = frozenset("0123456789")
@@ -185,6 +189,8 @@ class WindowAggregator:
     time, never the computer's clock); when an event of a later window arrives, the current
     window is closed and its result returned. Only one window is open at a time, so memory
     does not grow with the length of the capture.
+
+    Live mode also calls ``close_ended`` with the clock, for when no later packet arrives.
     """
 
     def __init__(self, window_seconds: float) -> None:
@@ -194,28 +200,39 @@ class WindowAggregator:
         self.window_seconds = window_seconds
         self.late_events = 0
         self._current: _OpenWindow | None = None
+        self._last_closed_start = -math.inf
 
     def add(self, event: DnsEvent) -> list[WindowResult]:
         """Add one event. Returns the windows this event closed (usually none)."""
         start = window_start(event.timestamp, self.window_seconds)
-        if self._current is not None and start < self._current.start:
-            # Its window is already closed. Captures are in time order, so this is rare.
+        already_closed = start <= self._last_closed_start
+        if already_closed or (self._current is not None and start < self._current.start):
+            # Rare: captures are in time order. A closed window is never opened again, or the
+            # same minute would be judged twice.
             self.late_events += 1
             logger.debug("Skipped late event at %.6f from %s", event.timestamp, event.machine)
             return []
-        closed = []
+        closed: list[WindowResult] = []
         if self._current is not None and start > self._current.start:
-            closed.append(self._current.result(self.window_seconds))
-            self._current = None
+            closed = self.flush()
         if self._current is None:
             self._current = _OpenWindow(start)
         self._current.add(event)
         return closed
 
+    def close_ended(self, now: float) -> list[WindowResult]:
+        """Live mode: close the open window if the clock says it is over (plus the grace)."""
+        if self._current is None:
+            return []
+        if now < self._current.start + self.window_seconds + CLOCK_GRACE_SECONDS:
+            return []
+        return self.flush()
+
     def flush(self) -> list[WindowResult]:
-        """Close the open window, at the end of the capture."""
+        """Close the open window, whatever the time (at the end of the capture)."""
         if self._current is None:
             return []
         result = self._current.result(self.window_seconds)
+        self._last_closed_start = self._current.start
         self._current = None
         return [result]

@@ -26,6 +26,14 @@ pip install -e .
 python -m dnsexfil pcap tests/fixtures/mixed.pcap --alerts output/alerts.jsonl --report output/report.csv
 ```
 
+Capture en direct (terminal administrateur et Npcap sous Windows, `sudo` sous Linux). `Ctrl+C`
+arrête la capture et écrit quand même le rapport. À utiliser uniquement sur un réseau autorisé.
+
+```powershell
+python -m dnsexfil live --list-interfaces
+python -m dnsexfil live --interface "Wi-Fi" --duration 90 --verbose
+```
+
 ## Interface graphique
 
 Une page locale permet d'analyser un fichier de capture depuis le navigateur. Lancez-la **depuis

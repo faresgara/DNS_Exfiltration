@@ -43,16 +43,8 @@ def test_missing_sub_command_fails() -> None:
     assert exit_info.value.code != 0
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["live", "--interface", "eth0"],
-        ["train", "--data", "train.csv", "--output", "model.joblib"],
-    ],
-)
-def test_sub_commands_are_not_implemented_yet(
-    argv: list[str], capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_train_is_not_implemented_yet(capsys: pytest.CaptureFixture[str]) -> None:
+    argv = ["train", "--data", "train.csv", "--output", "model.joblib"]
     assert main(argv) == EXIT_NOT_IMPLEMENTED
     assert "not implemented yet" in capsys.readouterr().err
 

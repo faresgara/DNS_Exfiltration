@@ -1,26 +1,35 @@
 """Command-line interface with three sub-commands: live, pcap and train.
 
-Phase 5: ``pcap`` runs the full analysis without the classifier (rules-only mode): windows,
-rules, score, JSON alerts and CSV report, then prints totals and the ranking of the machines.
-With ``--verbose`` it also prints the indicators and verdicts of every window. ``live`` and
-``train`` do nothing yet. The analysis itself is in analysis.py, shared with the interface.
+``pcap`` and ``live`` run the same analysis without the classifier (rules-only mode): windows,
+rules, score, JSON alerts and CSV report, then totals and the ranking of the machines. Only the
+packet source differs. With ``--verbose`` they also print the indicators and verdicts of every
+window. ``train`` does nothing yet. The analysis itself is in analysis.py, shared with the
+graphical interface.
 """
 
 import argparse
 import logging
+import signal
 import sys
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
 
+from scapy.interfaces import NetworkInterface
+from scapy.packet import Packet
+
 from dnsexfil.alerts import AlertWriter, OutputError, prepare_output
 from dnsexfil.analysis import RULES_ONLY_WARNING, analyse_packets
-from dnsexfil.capture import CaptureError, read_pcap
+from dnsexfil.capture import (CaptureError, LiveCapture, find_interface, list_interfaces,
+                              open_interface, read_pcap)
 from dnsexfil.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
+from dnsexfil.pipeline import WindowCallback
 from dnsexfil.records import DecodeStats, GroupStats, Verdict, WindowResult
 from dnsexfil.report import MachineSummary, write_report
+from dnsexfil.scoring import is_alert
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +37,27 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 # A command that did nothing must not report success to a script that calls it.
 EXIT_NOT_IMPLEMENTED = 1
+
+
+def _positive_seconds(text: str) -> int:
+    """Validate --duration."""
+    try:
+        seconds = int(text)
+    except ValueError:
+        seconds = 0
+    if seconds <= 0:
+        raise argparse.ArgumentTypeError(f"must be a whole number above 0, got {text!r}")
+    return seconds
+
+
+def _add_analysis_options(parser: argparse.ArgumentParser) -> None:
+    """The options shared by pcap and live."""
+    parser.add_argument("--alerts", metavar="PATH", help="write JSON Lines alerts to this file")
+    parser.add_argument("--report", metavar="PATH", help="write the CSV report to this file")
+    parser.add_argument("--verbose", action="store_true",
+                        help="print the indicators and verdicts of every time window")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, metavar="PATH",
+                        help=f"rules file (default: {DEFAULT_CONFIG_PATH.as_posix()})")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -43,9 +73,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="analyse DNS traffic captured live on a network interface",
         description="Analyse DNS traffic captured live on a network interface.",
     )
-    live.add_argument("--interface", metavar="NAME", help="network interface to listen on")
-    live.add_argument("--duration", type=int, metavar="SECONDS",
+    source = live.add_mutually_exclusive_group(required=True)
+    source.add_argument("--interface", metavar="NAME", help="network interface to listen on")
+    source.add_argument("--list-interfaces", action="store_true",
+                        help="print the available network interfaces and exit")
+    live.add_argument("--duration", type=_positive_seconds, metavar="SECONDS",
                       help="stop after this many seconds (default: until Ctrl+C)")
+    _add_analysis_options(live)
 
     pcap = subparsers.add_parser(
         "pcap",
@@ -53,12 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Analyse DNS traffic from a PCAP file.",
     )
     pcap.add_argument("file", metavar="FILE", help="PCAP file to analyse")
-    pcap.add_argument("--alerts", metavar="PATH", help="write JSON Lines alerts to this file")
-    pcap.add_argument("--report", metavar="PATH", help="write the CSV report to this file")
-    pcap.add_argument("--verbose", action="store_true",
-                      help="print the indicators and verdicts of every time window")
-    pcap.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, metavar="PATH",
-                      help=f"rules file (default: {DEFAULT_CONFIG_PATH.as_posix()})")
+    _add_analysis_options(pcap)
 
     train = subparsers.add_parser(
         "train",
@@ -72,10 +101,20 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def format_totals(file: str, stats: DecodeStats) -> str:
-    """The summary printed at the end of the pcap command."""
+def format_interfaces(interfaces: list[NetworkInterface]) -> str:
+    """The table printed by --list-interfaces."""
+    if not interfaces:
+        return "No network interface found."
+    width = max(len(interface.name) for interface in interfaces)
+    return "\n".join(["Interfaces (use the name with --interface):"] + [
+        f"  {interface.name:<{width}}  {interface.ip or '-':<15}  {interface.description}"
+        for interface in interfaces])
+
+
+def format_totals(source: str, stats: DecodeStats) -> str:
+    """The summary printed at the end of the analysis. ``source`` is its first line."""
     return "\n".join([
-        f"File:           {file}",
+        source,
         f"Packets read:   {stats.packets}",
         f"DNS queries:    {stats.queries}",
         f"DNS responses:  {stats.responses}",
@@ -94,7 +133,13 @@ def _clock(timestamp: float) -> str:
 
 
 def _cut(text: str, width: int) -> str:
-    """Shorten a text to ``width`` characters, so long domains do not break the table."""
+    """Shorten a domain to ``width`` characters, so long ones do not break the table.
+
+    Bytes outside printable ASCII are escaped: the names come from the network, and an
+    attacker could otherwise send control characters to the terminal, or a character that it
+    cannot display, which would stop the program.
+    """
+    text = "".join(char if " " <= char <= "~" else f"\\x{ord(char):02x}" for char in text)
     return text if len(text) <= width else text[:width - 3] + "..."
 
 
@@ -168,32 +213,45 @@ def format_ranking(rows: list[MachineSummary]) -> str:
     return "\n".join(lines)
 
 
-def run_pcap(args: argparse.Namespace) -> int:
-    """Analyse a PCAP file: windows, rules, score, alerts, report; then print a summary."""
-    try:
-        config = load_config(args.config)
-        alerts_path = prepare_output(args.alerts) if args.alerts else None
-        report_path = prepare_output(args.report) if args.report else None
-        packets = read_pcap(Path(args.file))
-    except (ConfigError, OutputError, CaptureError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return EXIT_ERROR
+def format_alert_line(verdict: Verdict) -> str:
+    """One alert as a short line for the terminal, shown as soon as it is raised."""
+    return (f"ALERT {_clock(verdict.window_end)} UTC  {verdict.machine}  "
+            f"{_where(verdict.parent_domain)}  score {verdict.score}, {verdict.level}")
+
+
+def _show_window(window: WindowResult, verdicts: list[Verdict]) -> None:
+    """Print one analysed window (--verbose)."""
+    print(format_window(window))
+    print(format_verdicts(verdicts) + "\n", flush=True)
+
+
+def _show_alerts(window: WindowResult, verdicts: list[Verdict]) -> None:
+    """Print only the alerts of a window (live mode without --verbose)."""
+    for verdict in verdicts:
+        if is_alert(verdict):
+            print(format_alert_line(verdict), flush=True)
+
+
+def _analyse(args: argparse.Namespace, source: str,
+             open_packets: Callable[[], Iterable[Packet | None]],
+             on_window: WindowCallback | None) -> None:
+    """Shared by pcap and live: analyse a packet source, write the files, print the summary.
+
+    ``open_packets`` is called once the configuration and output paths are known to be valid,
+    so a live capture never starts for nothing.
+    """
+    config = load_config(args.config)
+    alerts_path = prepare_output(args.alerts) if args.alerts else None
+    report_path = prepare_output(args.report) if args.report else None
+    packets = open_packets()
     logger.warning(RULES_ONLY_WARNING.format(cap=config.score.rule_points_cap))
 
-    def show(window: WindowResult, verdicts: list[Verdict]) -> None:
-        print(format_window(window))
-        print(format_verdicts(verdicts) + "\n")
+    with AlertWriter(alerts_path) if alerts_path else nullcontext() as writer:
+        result = analyse_packets(packets, config, writer, on_window)
+    if report_path:
+        write_report(report_path, result.rows)
 
-    try:
-        with AlertWriter(alerts_path) if alerts_path else nullcontext() as writer:
-            result = analyse_packets(packets, config, writer, show if args.verbose else None)
-        if report_path:
-            write_report(report_path, result.rows)
-    except (CaptureError, OutputError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return EXIT_ERROR
-
-    print(format_totals(args.file, result.stats))
+    print(format_totals(source, result.stats))
     if args.verbose:
         print(f"Windows:        {result.windows} of {config.window_seconds:g} s "
               f"({result.late_events} late events skipped)")
@@ -202,6 +260,47 @@ def run_pcap(args: argparse.Namespace) -> int:
         print(f"\nAlerts written: {len(result.alerts)} to {alerts_path}")
     if report_path:
         print(f"Report written: {report_path}")
+
+
+def run_pcap(args: argparse.Namespace) -> int:
+    """Analyse a PCAP file: windows, rules, score, alerts, report; then print a summary."""
+    _analyse(args, f"File:           {args.file}", lambda: read_pcap(Path(args.file)),
+             _show_window if args.verbose else None)
+    return EXIT_OK
+
+
+def run_live(args: argparse.Namespace) -> int:
+    """Analyse the traffic of a network interface until --duration or Ctrl+C."""
+    if args.list_interfaces:
+        print(format_interfaces(list_interfaces()))
+        return EXIT_OK
+
+    interface = find_interface(args.interface)
+    stop = threading.Event()
+    captures: list[LiveCapture] = []
+
+    def start_capture() -> Iterable[Packet | None]:
+        capture = LiveCapture(open_interface(interface), stop, args.duration)
+        captures.append(capture)
+        print(f"Listening on {interface.name} (Ctrl+C to stop)", flush=True)
+        return capture.packets()
+
+    # By default Ctrl+C raises an exception at a random point of the analysis. Here it only
+    # sets a flag: the capture ends normally, and the report is still written.
+    previous = signal.signal(signal.SIGINT, lambda signum, frame: stop.set())
+    try:
+        _analyse(args, f"Interface:      {interface.name}", start_capture,
+                 _show_window if args.verbose else _show_alerts)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+    [capture] = captures
+    if capture.dropped:
+        logger.warning("%d packets were lost: they arrived faster than the analysis",
+                       capture.dropped)
+    if capture.failed:
+        raise CaptureError(f"The capture on {interface.name} stopped unexpectedly. "
+                           "The results cover only the traffic before that")
     return EXIT_OK
 
 
@@ -212,7 +311,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
-    if args.command == "pcap":
-        return run_pcap(args)
+    commands = {"pcap": run_pcap, "live": run_live}
+    if args.command in commands:
+        try:
+            return commands[args.command](args)
+        except (ConfigError, OutputError, CaptureError) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return EXIT_ERROR
     print(f"{args.command}: not implemented yet", file=sys.stderr)
     return EXIT_NOT_IMPLEMENTED

@@ -24,10 +24,18 @@ DNS_PORT = 53
 TCP_LENGTH_PREFIX = 2  # DNS over TCP puts the message length in 2 bytes before each message
 
 
-def decode_stream(packets: Iterable[Packet], stats: DecodeStats) -> Iterator[DnsEvent]:
-    """Decode packets one by one, updating ``stats``, and yield the DNS events found."""
+def decode_stream(packets: Iterable[Packet | None],
+                  stats: DecodeStats) -> Iterator[DnsEvent | None]:
+    """Decode packets one by one, updating ``stats``, and yield the DNS events found.
+
+    A None means "no packet is waiting" (live source only, never a PCAP file). It is passed on
+    as it is, so that the analysis can check the clock.
+    """
     for packet in packets:
-        yield from decode_packet(packet, stats)
+        if packet is None:
+            yield None
+        else:
+            yield from decode_packet(packet, stats)
 
 
 def decode_packet(packet: Packet, stats: DecodeStats) -> list[DnsEvent]:

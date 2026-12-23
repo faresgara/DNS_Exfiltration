@@ -38,7 +38,10 @@ def judge_window(window: WindowResult, config: Config) -> list[Verdict]:
 
 
 class Pipeline:
-    """Feed DNS events in with ``process``; call ``finish`` at the end for the ranking."""
+    """Feed DNS events in with ``process``; call ``finish`` at the end for the ranking.
+
+    Live mode also calls ``check_clock`` when no packet is waiting.
+    """
 
     def __init__(self, config: Config, alert_writer: AlertWriter | None = None,
                  on_window: WindowCallback | None = None) -> None:
@@ -57,6 +60,11 @@ class Pipeline:
     def process(self, event: DnsEvent) -> None:
         """Add one event; analyse the windows it closes."""
         for window in self._aggregator.add(event):
+            self._analyse(window)
+
+    def check_clock(self, now: float) -> None:
+        """Live mode: analyse the open window if it is over, even without a new packet."""
+        for window in self._aggregator.close_ended(now):
             self._analyse(window)
 
     def finish(self) -> list[MachineSummary]:

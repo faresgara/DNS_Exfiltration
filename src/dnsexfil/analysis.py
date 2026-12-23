@@ -1,11 +1,12 @@
 """Run a whole analysis and keep its results in memory.
 
 The command line and the graphical interface both call ``analyse_packets``, so they cannot give
-different results: they share this function, which feeds the same ``Pipeline`` as live mode.
+different results. Live mode calls it too, with a packet source that never ends by itself.
 """
 
 import tempfile
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -52,13 +53,16 @@ def machine_scores(verdicts: Iterable[Verdict]) -> dict[str, int]:
     return best
 
 
-def analyse_packets(packets: Iterable[Packet], config: Config,
+def analyse_packets(packets: Iterable[Packet | None], config: Config,
                     alert_writer: AlertWriter | None = None,
-                    on_window: WindowCallback | None = None) -> AnalysisResult:
+                    on_window: WindowCallback | None = None,
+                    clock: Callable[[], float] = time.time) -> AnalysisResult:
     """Decode the packets, analyse them window by window and return all the results.
 
     ``alert_writer`` also writes each alert to a file as soon as its window closes;
     ``on_window`` is called after each window (the CLI uses it for ``--verbose``).
+    ``clock`` is read only when the source yields None, which a PCAP file never does: the
+    result of a PCAP does not depend on today's date. Tests pass a fake clock.
     """
     stats = DecodeStats()
     alerts: list[Verdict] = []
@@ -73,7 +77,10 @@ def analyse_packets(packets: Iterable[Packet], config: Config,
 
     pipeline = Pipeline(config, alert_writer, collect)
     for event in decode_stream(packets, stats):
-        pipeline.process(event)
+        if event is None:
+            pipeline.check_clock(clock())
+        else:
+            pipeline.process(event)
     rows = pipeline.finish()
     return AnalysisResult(stats=stats, rows=rows, alerts=alerts, timeline=timeline,
                           windows=pipeline.windows, late_events=pipeline.late_events)

@@ -77,3 +77,26 @@ rules:
     enabled: true
     threshold: 20
     weight: 10
+
+# Risk score, from 0 to 100, computed for every group and every machine in every window:
+#   score = rule_points + model_points   (rounded half up, kept between 0 and 100)
+#   rule_points  = sum of the weights of the triggered rules, capped at rule_points_cap
+#   model_points = model_points_max x malicious_share x min(1, distinct_names / names_for_full)
+# A machine's score is the highest score among its groups and its machine-level result.
+#
+# With a cap of 60 and a model maximum of 40, neither the rules nor the model can reach the
+# critical level (70) alone: they must agree. This limits false alerts from either method.
+score:
+  # Rules alone stop here (rules-only mode, when no model is loaded, stops at this value).
+  rule_points_cap: 60
+  # The classifier adds at most this many points (Phase 9).
+  model_points_max: 40
+  # A name counts as malicious when P(tunnel) + P(dga) >= this probability (0 to 1).
+  malicious_probability: 0.80
+  # With fewer distinct names than this, model points shrink in proportion: a few names are
+  # weak evidence (5 names give a quarter of the points, 20 or more give all of them).
+  names_for_full_model_points: 20
+  levels:
+    # normal below 40, suspect from 40 to 69, critical from 70. Alerts start at "suspect".
+    suspect: 40
+    critical: 70

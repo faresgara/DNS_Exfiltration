@@ -1,24 +1,29 @@
 """Command-line interface with three sub-commands: live, pcap and train.
 
-Phase 4: ``pcap`` decodes a capture, measures each time window, applies the threshold rules
-and prints totals; with ``--verbose`` it also prints the indicators and the triggered rules of
-every window. ``live`` and ``train`` do nothing yet.
+Phase 5: ``pcap`` runs the full analysis without the classifier (rules-only mode): windows,
+rules, score, JSON alerts and CSV report, then prints totals and the ranking of the machines.
+With ``--verbose`` it also prints the indicators and verdicts of every window. ``live`` and
+``train`` do nothing yet.
 """
 
 import argparse
 import logging
 import sys
 from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
 
+from dnsexfil.alerts import AlertWriter, OutputError, prepare_output
 from dnsexfil.capture import CaptureError, read_pcap
 from dnsexfil.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
 from dnsexfil.decoder import decode_stream
-from dnsexfil.features import WindowAggregator
-from dnsexfil.records import Config, DecodeStats, GroupStats, RuleResult, WindowResult
-from dnsexfil.rules import evaluate_group, evaluate_machine
+from dnsexfil.pipeline import Pipeline
+from dnsexfil.records import DecodeStats, GroupStats, Verdict, WindowResult
+from dnsexfil.report import MachineSummary, write_report
+
+logger = logging.getLogger(__name__)
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -52,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     pcap.add_argument("--alerts", metavar="PATH", help="write JSON Lines alerts to this file")
     pcap.add_argument("--report", metavar="PATH", help="write the CSV report to this file")
     pcap.add_argument("--verbose", action="store_true",
-                      help="print the indicators and triggered rules of every time window")
+                      help="print the indicators and verdicts of every time window")
     pcap.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, metavar="PATH",
                       help=f"rules file (default: {DEFAULT_CONFIG_PATH.as_posix()})")
 
@@ -129,68 +134,81 @@ def format_window(window: WindowResult) -> str:
     return "\n".join(lines)
 
 
-def triggered_rules(window: WindowResult,
-                    config: Config) -> list[tuple[str, str | None, list[RuleResult]]]:
-    """(machine, parent domain or None for machine level, rules) for every hit in a window."""
-    hits: list[tuple[str, str | None, list[RuleResult]]] = []
-    for group in window.groups:
-        results = evaluate_group(group, config)
-        if results:
-            hits.append((group.machine, group.registered_domain, results))
-    for machine in window.machines:
-        results = evaluate_machine(machine, config)
-        if results:
-            hits.append((machine.machine, None, results))
-    return hits
+def _where(parent_domain: str | None) -> str:
+    """How a candidate is shown: its parent domain, or "(machine level)"."""
+    if parent_domain is None:
+        return "(machine level)"
+    return _cut(parent_domain or "(none)", DOMAIN_WIDTH)
 
 
-def format_rules(hits: list[tuple[str, str | None, list[RuleResult]]]) -> str:
-    """The triggered rules of a window, with their reasons."""
+def format_verdicts(verdicts: list[Verdict]) -> str:
+    """The triggered rules of a window, with their reasons and the resulting score."""
     lines = ["Triggered rules:"]
+    hits = [verdict for verdict in verdicts if verdict.rules]
     if not hits:
         lines.append("  (none)")
-    for machine, domain, results in hits:
-        where = "(machine level)" if domain is None else _cut(domain or "(none)", DOMAIN_WIDTH)
-        ids = " ".join(result.rule_id for result in results)
-        weights = sum(result.weight for result in results)
-        lines.append(f"  {machine:<16} {where:<{DOMAIN_WIDTH}} {ids}  (weights {weights})")
-        lines.extend(f"      {result.rule_id}  {result.reason}" for result in results)
+    for verdict in hits:
+        ids = " ".join(result.rule_id for result in verdict.rules)
+        weights = sum(result.weight for result in verdict.rules)
+        lines.append(f"  {verdict.machine:<16} {_where(verdict.parent_domain):<{DOMAIN_WIDTH}} "
+                     f"{ids}  (weights {weights}) -> score {verdict.score}, {verdict.level}")
+        lines.extend(f"      {result.rule_id}  {result.reason}" for result in verdict.rules)
+    return "\n".join(lines)
+
+
+def format_ranking(rows: list[MachineSummary]) -> str:
+    """The final ranking of the machines, highest score first."""
+    lines = [
+        "Ranking (highest score first):",
+        f"  {'Host':<16} {'Score':>5}  {'Level':<9} {'Alerts':>6}  Parent domain",
+    ]
+    for row in rows:
+        where = "-" if row.max_score == 0 else _where(row.parent_domain)
+        lines.append(f"  {row.host:<16} {row.max_score:>5}  {row.level:<9} "
+                     f"{row.alerts:>6}  {where}")
     return "\n".join(lines)
 
 
 def run_pcap(args: argparse.Namespace) -> int:
-    """Decode a PCAP file, measure each window, apply the rules and print the totals."""
+    """Analyse a PCAP file: windows, rules, score, alerts, report; then print a summary."""
     try:
         config = load_config(args.config)
-    except ConfigError as error:
+        alerts_path = prepare_output(args.alerts) if args.alerts else None
+        report_path = prepare_output(args.report) if args.report else None
+        packets = read_pcap(Path(args.file))
+    except (ConfigError, OutputError, CaptureError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_ERROR
-    if args.alerts or args.report:
-        print("note: --alerts and --report are not implemented yet", file=sys.stderr)
+    logger.warning("No classifier model loaded: rules-only mode, scores cannot exceed %d.",
+                   config.score.rule_points_cap)
+
+    def show(window: WindowResult, verdicts: list[Verdict]) -> None:
+        print(format_window(window))
+        print(format_verdicts(verdicts) + "\n")
+
     stats = DecodeStats()
-    aggregator = WindowAggregator(config.window_seconds)
-    windows = 0
-
-    def show(window: WindowResult) -> None:
-        if args.verbose:
-            print(format_window(window))
-            print(format_rules(triggered_rules(window, config)) + "\n")
-
     try:
-        for event in decode_stream(read_pcap(Path(args.file)), stats):
-            for window in aggregator.add(event):
-                windows += 1
-                show(window)
-    except CaptureError as error:
+        with AlertWriter(alerts_path) if alerts_path else nullcontext() as writer:
+            pipeline = Pipeline(config, writer, show if args.verbose else None)
+            for event in decode_stream(packets, stats):
+                pipeline.process(event)
+            rows = pipeline.finish()
+            alerts_written = writer.count if writer else 0
+        if report_path:
+            write_report(report_path, rows)
+    except (CaptureError, OutputError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_ERROR
-    for window in aggregator.flush():
-        windows += 1
-        show(window)
+
     print(format_totals(args.file, stats))
     if args.verbose:
-        print(f"Windows:        {windows} of {aggregator.window_seconds:g} s "
-              f"({aggregator.late_events} late events skipped)")
+        print(f"Windows:        {pipeline.windows} of {config.window_seconds:g} s "
+              f"({pipeline.late_events} late events skipped)")
+    print("\n" + format_ranking(rows))
+    if alerts_path:
+        print(f"\nAlerts written: {alerts_written} to {alerts_path}")
+    if report_path:
+        print(f"Report written: {report_path}")
     return EXIT_OK
 
 

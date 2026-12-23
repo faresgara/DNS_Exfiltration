@@ -10,12 +10,16 @@ from pathlib import Path
 
 import yaml
 
-from dnsexfil.records import Config, RuleConfig
+from dnsexfil.records import Config, RuleConfig, ScoreConfig
 from dnsexfil.rules import ALL_RULES
 
 DEFAULT_CONFIG_PATH = Path("config/rules.yaml")
-TOP_LEVEL_KEYS = ("window_seconds", "min_samples", "rules")
+TOP_LEVEL_KEYS = ("window_seconds", "min_samples", "rules", "score")
 RULE_KEYS = ("enabled", "threshold", "weight")
+SCORE_KEYS = ("rule_points_cap", "model_points_max", "malicious_probability",
+              "names_for_full_model_points", "levels")
+LEVEL_KEYS = ("suspect", "critical")
+MAX_SCORE = 100
 
 
 class ConfigError(Exception):
@@ -75,7 +79,43 @@ def parse_config(data: object, source: str) -> Config:
             threshold=threshold,
             weight=_whole_number(rule, "weight", source, path),
         )
-    return Config(window_seconds=window_seconds, min_samples=min_samples, rules=rules)
+    return Config(window_seconds=window_seconds, min_samples=min_samples, rules=rules,
+                  score=_parse_score(top["score"], source))
+
+
+def _parse_score(data: object, source: str) -> ScoreConfig:
+    """Validate the ``score`` section."""
+    score = _mapping(data, "score", source)
+    _check_keys(score, SCORE_KEYS, "score.", source)
+    levels = _mapping(score["levels"], "score.levels", source)
+    _check_keys(levels, LEVEL_KEYS, "score.levels.", source)
+
+    points = {key: _whole_number(score, key, source, "score")
+              for key in ("rule_points_cap", "model_points_max")}
+    for key, value in points.items():
+        if value > MAX_SCORE:
+            raise ConfigError(f"{source}: score.{key} must be at most {MAX_SCORE}, got {value}")
+    probability = _number(score, "malicious_probability", source, "score")
+    if probability > 1:
+        raise ConfigError(f"{source}: score.malicious_probability is a probability and must "
+                          f"be between 0 and 1, got {probability:g}")
+    names = _whole_number(score, "names_for_full_model_points", source, "score")
+    if names == 0:
+        # It divides the number of names: 0 would make no sense (and divide by zero).
+        raise ConfigError(f"{source}: score.names_for_full_model_points must be at least 1")
+    suspect = _whole_number(levels, "suspect", source, "score.levels")
+    critical = _whole_number(levels, "critical", source, "score.levels")
+    if not 0 < suspect < critical <= MAX_SCORE:
+        raise ConfigError(f"{source}: score.levels must satisfy 0 < suspect < critical <= "
+                          f"{MAX_SCORE}, got suspect {suspect} and critical {critical}")
+    return ScoreConfig(
+        rule_points_cap=points["rule_points_cap"],
+        model_points_max=points["model_points_max"],
+        malicious_probability=probability,
+        names_for_full_model_points=names,
+        suspect=suspect,
+        critical=critical,
+    )
 
 
 # --- Small checks, each naming the key it checks ------------------------------------------

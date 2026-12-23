@@ -90,6 +90,37 @@ def test_pcap_verbose_prints_the_triggered_rules(
     assert "unique subdomains in 60 s (limit 50)" in output
 
 
+def test_pcap_writes_alerts_and_report(generated: Generated, tmp_path: Path,
+                                       capsys: pytest.CaptureFixture[str],
+                                       caplog: pytest.LogCaptureFixture) -> None:
+    folder, _ = generated
+    alerts, report = tmp_path / "out" / "alerts.jsonl", tmp_path / "out" / "report.csv"
+    assert main(["pcap", str(folder / "mixed.pcap"), "--alerts", str(alerts),
+                 "--report", str(report)]) == 0
+    assert len(alerts.read_text(encoding="utf-8").splitlines()) == 3
+    assert report.read_text(encoding="utf-8").startswith("host,max_score,level")
+    output = capsys.readouterr().out
+    assert "Ranking (highest score first):" in output
+    assert "Alerts written: 3" in output
+    assert "rules-only mode, scores cannot exceed 60" in caplog.text
+
+
+def test_pcap_verbose_shows_the_score(generated: Generated,
+                                      capsys: pytest.CaptureFixture[str]) -> None:
+    folder, _ = generated
+    assert main(["pcap", str(folder / "tunnel.pcap"), "--verbose"]) == 0
+    assert "(weights 60) -> score 60, suspect" in capsys.readouterr().out
+
+
+def test_pcap_with_a_folder_as_alerts_path_is_one_clear_message(
+        generated: Generated, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    folder, _ = generated
+    assert main(["pcap", str(folder / "mixed.pcap"), "--alerts", str(tmp_path)]) == 1
+    error = capsys.readouterr().err
+    assert "Output path is a folder" in error
+    assert "Traceback" not in error
+
+
 def test_pcap_with_invalid_config_is_one_clear_message(
         generated: Generated, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     folder, _ = generated

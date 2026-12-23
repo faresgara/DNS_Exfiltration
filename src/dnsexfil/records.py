@@ -105,12 +105,25 @@ class RuleConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class ScoreConfig:
+    """Score settings, read from the ``score`` section of config/rules.yaml."""
+
+    rule_points_cap: int  # the sum of rule weights is capped here (60)
+    model_points_max: int  # the model adds at most this many points (40)
+    malicious_probability: float  # P(tunnel) + P(dga) needed to call a name malicious (0.80)
+    names_for_full_model_points: int  # below this many names, model points shrink (20)
+    suspect: int  # lowest score of the "suspect" level (40)
+    critical: int  # lowest score of the "critical" level (70)
+
+
+@dataclass(frozen=True, slots=True)
 class Config:
     """The validated content of config/rules.yaml."""
 
     window_seconds: float
     min_samples: int  # samples needed before a rule on an average or a share may trigger
     rules: dict[str, RuleConfig]  # "R1" to "R7"
+    score: ScoreConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +135,22 @@ class RuleResult:
     limit: float
     weight: int
     reason: str  # readable sentence with the measured value and the limit
+
+
+@dataclass(frozen=True, slots=True)
+class Verdict:
+    """The score of one candidate in one window: a (machine, domain) group, or a machine."""
+
+    window_start: float
+    window_end: float
+    machine: str
+    parent_domain: str | None  # None for the machine level (DGA)
+    rules: tuple[RuleResult, ...]  # triggered rules
+    rule_points: int  # sum of their weights, capped
+    model_points: float  # 0 in rules-only mode
+    score: int  # 0 to 100
+    level: str  # "normal", "suspect" or "critical"
+    reasons: tuple[str, ...]
 
 
 @dataclass(slots=True)

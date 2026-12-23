@@ -20,6 +20,13 @@ VALID: dict[str, Any] = {
         "R6": {"enabled": True, "threshold": 0.5, "weight": 20},
         "R7": {"enabled": True, "threshold": 20, "weight": 10},
     },
+    "score": {
+        "rule_points_cap": 60,
+        "model_points_max": 40,
+        "malicious_probability": 0.80,
+        "names_for_full_model_points": 20,
+        "levels": {"suspect": 40, "critical": 70},
+    },
 }
 
 
@@ -44,6 +51,9 @@ def test_valid_data_is_accepted() -> None:
     assert config.rules["R4"].threshold == 50.0
     assert config.rules["R4"].weight == 20
     assert config.rules["R4"].enabled is True
+    assert config.score.rule_points_cap == 60
+    assert config.score.malicious_probability == 0.80
+    assert (config.score.suspect, config.score.critical) == (40, 70)
 
 
 def test_delivered_rules_file_is_valid() -> None:
@@ -74,6 +84,17 @@ def test_delivered_rules_file_is_valid() -> None:
     (changed("rules.R8", {"enabled": True, "threshold": 1, "weight": 1}), "unknown rule 'R8'"),
     (changed("rules.R1.treshold", 40), "unknown key rules.R1.treshold"),
     (changed("windows_seconds", 60), "unknown key windows_seconds"),
+    (changed("score", delete=True), "score is missing"),
+    (changed("score.rule_points_cap", delete=True), "score.rule_points_cap is missing"),
+    (changed("score.rule_points_cap", 120), "score.rule_points_cap must be at most 100"),
+    (changed("score.model_points_max", 40.5), "score.model_points_max must be a whole number"),
+    (changed("score.malicious_probability", 80), "score.malicious_probability is a probability"),
+    (changed("score.names_for_full_model_points", 0), "names_for_full_model_points must be at"),
+    (changed("score.levels.critical", delete=True), "score.levels.critical is missing"),
+    (changed("score.levels.suspect", 70), "score.levels must satisfy 0 < suspect < critical"),
+    (changed("score.levels.suspect", 0), "score.levels must satisfy"),
+    (changed("score.levels.critical", 101), "score.levels must satisfy"),
+    (changed("score.levels.warning", 50), "unknown key score.levels.warning"),
     ([1, 2, 3], "the file must be a mapping"),
     (None, "the file is empty"),
 ])

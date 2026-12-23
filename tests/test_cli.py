@@ -69,6 +69,24 @@ def test_pcap_prints_the_totals(generated: Generated,
     assert "Skipped:        0" in output
 
 
+def test_pcap_verbose_prints_the_window_tables(
+        generated: Generated, capsys: pytest.CaptureFixture[str]) -> None:
+    folder, _ = generated
+    assert main(["pcap", str(folder / "mixed.pcap"), "--verbose"]) == 0
+    output = capsys.readouterr().out
+    assert "=== Window 2026-01-15 10:00:00 to 10:01:00 UTC ===" in output
+    assert "tunnel.test" in output
+    assert "more groups" in output  # the DGA machine's many one-query groups are summed up
+    assert "Windows:" in output
+
+
+def test_pcap_without_verbose_prints_no_window(generated: Generated,
+                                               capsys: pytest.CaptureFixture[str]) -> None:
+    folder, _ = generated
+    assert main(["pcap", str(folder / "mixed.pcap")]) == 0
+    assert "=== Window" not in capsys.readouterr().out
+
+
 def test_pcap_missing_file_is_one_clear_message(tmp_path: Path,
                                                 capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["pcap", str(tmp_path / "missing.pcap")]) == 1

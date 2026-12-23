@@ -58,6 +58,43 @@ class QueryFeatures:
     digit_ratio: float  # share of 0-9 digits in the subdomain
 
 
+@dataclass(frozen=True, slots=True)
+class GroupStats:
+    """Indicators of one (machine, registered domain) group in one window: finds tunnels."""
+
+    machine: str
+    registered_domain: str  # "" for names without one (root name, a bare suffix)
+    queries: int  # also the number of samples behind the means and the share
+    queries_per_minute: float
+    unique_subdomains: int  # distinct non-empty subdomains, case ignored
+    txt_null_share: float  # share of TXT and NULL queries, 0 to 1
+    mean_entropy: float
+    mean_subdomain_length: float
+    names: tuple[str, ...]  # distinct names queried, lower case, sorted
+
+
+@dataclass(frozen=True, slots=True)
+class MachineStats:
+    """Indicators of one machine in one window, all domains together: finds DGA."""
+
+    machine: str
+    responses: int  # responses received; also the number of samples behind the rate
+    nxdomain_responses: int
+    nxdomain_rate: float  # 0 to 1; 0 when the machine received no response
+    nxdomain_domains: int  # distinct registered domains answered NXDOMAIN
+    nxdomain_names: tuple[str, ...]  # distinct names answered NXDOMAIN, lower case, sorted
+
+
+@dataclass(frozen=True, slots=True)
+class WindowResult:
+    """Everything measured in one time window [start, end)."""
+
+    start: float  # seconds since 1970-01-01 UTC, a multiple of the window length
+    end: float
+    groups: tuple[GroupStats, ...]
+    machines: tuple[MachineStats, ...]  # every machine seen in the window
+
+
 @dataclass(slots=True)
 class DecodeStats:
     """Counters filled while decoding a packet source."""

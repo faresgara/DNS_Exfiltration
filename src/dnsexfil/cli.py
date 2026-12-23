@@ -1,17 +1,22 @@
 """Command-line interface with three sub-commands: live, pcap and train.
 
-Phase 1: ``pcap`` decodes a capture and prints totals. ``live`` and ``train`` do nothing yet.
+Phase 3: ``pcap`` decodes a capture, measures each time window and prints totals; with
+``--verbose`` it also prints the indicators of every window. ``live`` and ``train`` do
+nothing yet.
 """
 
 import argparse
 import logging
 import sys
 from collections.abc import Sequence
+from datetime import datetime, timezone
+from itertools import groupby
 from pathlib import Path
 
 from dnsexfil.capture import CaptureError, read_pcap
 from dnsexfil.decoder import decode_stream
-from dnsexfil.records import DecodeStats
+from dnsexfil.features import WindowAggregator
+from dnsexfil.records import DecodeStats, GroupStats, WindowResult
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -44,6 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
     pcap.add_argument("file", metavar="FILE", help="PCAP file to analyse")
     pcap.add_argument("--alerts", metavar="PATH", help="write JSON Lines alerts to this file")
     pcap.add_argument("--report", metavar="PATH", help="write the CSV report to this file")
+    pcap.add_argument("--verbose", action="store_true",
+                      help="print the indicators of every time window")
 
     train = subparsers.add_parser(
         "train",
@@ -69,18 +76,79 @@ def format_totals(file: str, stats: DecodeStats) -> str:
     ])
 
 
+GROUPS_SHOWN_PER_MACHINE = 5
+DOMAIN_WIDTH = 28
+
+
+def _clock(timestamp: float) -> str:
+    """A packet timestamp as a readable UTC time."""
+    return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _cut(text: str, width: int) -> str:
+    """Shorten a text to ``width`` characters, so long domains do not break the table."""
+    return text if len(text) <= width else text[:width - 3] + "..."
+
+
+def _group_line(group: GroupStats) -> str:
+    domain = _cut(group.registered_domain or "(none)", DOMAIN_WIDTH)
+    return (f"  {group.machine:<16} {domain:<{DOMAIN_WIDTH}} {group.queries:>7} "
+            f"{group.queries_per_minute:>7.1f} {group.unique_subdomains:>10} "
+            f"{group.txt_null_share:>8.0%} {group.mean_entropy:>8.2f} "
+            f"{group.mean_subdomain_length:>8.1f}")
+
+
+def format_window(window: WindowResult) -> str:
+    """The indicators of one window, as two tables: groups, then machines.
+
+    Each machine shows its busiest groups only; the others are summed up in one line.
+    """
+    lines = [
+        f"=== Window {_clock(window.start)} to {_clock(window.end)[11:]} UTC ===",
+        "Groups (machine, parent domain):",
+        f"  {'Machine':<16} {'Parent domain':<{DOMAIN_WIDTH}} {'Queries':>7} {'Q/min':>7} "
+        f"{'Unique sub':>10} {'TXT+NULL':>8} {'Entropy':>8} {'Sub len':>8}",
+    ]
+    for machine, machine_groups in groupby(window.groups, key=lambda group: group.machine):
+        busiest = sorted(machine_groups, key=lambda group: -group.queries)
+        lines.extend(_group_line(group) for group in busiest[:GROUPS_SHOWN_PER_MACHINE])
+        hidden = busiest[GROUPS_SHOWN_PER_MACHINE:]
+        if hidden:
+            lines.append(f"  {machine:<16} ... {len(hidden)} more groups, "
+                         f"{sum(group.queries for group in hidden)} queries")
+    lines += [
+        "Machines:",
+        f"  {'Machine':<16} {'Responses':>9} {'NXDOMAIN':>8} {'NX domains':>10}",
+    ]
+    lines.extend(f"  {m.machine:<16} {m.responses:>9} {m.nxdomain_rate:>8.0%} "
+                 f"{m.nxdomain_domains:>10}" for m in window.machines)
+    return "\n".join(lines)
+
+
 def run_pcap(args: argparse.Namespace) -> int:
-    """Decode every packet of a PCAP file and print the totals."""
+    """Decode every packet of a PCAP file, measure each window and print the totals."""
     if args.alerts or args.report:
         print("note: --alerts and --report are not implemented yet", file=sys.stderr)
     stats = DecodeStats()
+    aggregator = WindowAggregator()
+    windows = 0
     try:
-        for _event in decode_stream(read_pcap(Path(args.file)), stats):
-            pass  # Phase 1 only counts; later phases analyse each event.
+        for event in decode_stream(read_pcap(Path(args.file)), stats):
+            for window in aggregator.add(event):
+                windows += 1
+                if args.verbose:
+                    print(format_window(window) + "\n")
     except CaptureError as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_ERROR
+    for window in aggregator.flush():
+        windows += 1
+        if args.verbose:
+            print(format_window(window) + "\n")
     print(format_totals(args.file, stats))
+    if args.verbose:
+        print(f"Windows:        {windows} of {aggregator.window_seconds:g} s "
+              f"({aggregator.late_events} late events skipped)")
     return EXIT_OK
 
 

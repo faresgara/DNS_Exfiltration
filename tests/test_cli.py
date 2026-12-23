@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from dnsexfil.cli import EXIT_NOT_IMPLEMENTED, main
+from dnsexfil.cli import main
 from lab.generate_pcaps import CaptureSummary
 
 SUB_COMMANDS = ["live", "pcap", "train"]
@@ -41,12 +41,6 @@ def test_missing_sub_command_fails() -> None:
     with pytest.raises(SystemExit) as exit_info:
         main([])
     assert exit_info.value.code != 0
-
-
-def test_train_is_not_implemented_yet(capsys: pytest.CaptureFixture[str]) -> None:
-    argv = ["train", "--data", "train.csv", "--output", "model.joblib"]
-    assert main(argv) == EXIT_NOT_IMPLEMENTED
-    assert "not implemented yet" in capsys.readouterr().err
 
 
 def test_pcap_prints_the_totals(generated: Generated,

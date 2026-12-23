@@ -1,0 +1,46 @@
+{
+  "training_file": "train.csv",
+  "training_names": 60000,
+  "versions": {
+    "python": "3.12.10",
+    "scikit-learn": "1.10.0",
+    "numpy": "2.5.5"
+  },
+  "validation_file": "validation.csv",
+  "validation": {
+    "names": 15000,
+    "accuracy": 0.9312666666666667,
+    "precision": {
+      "legit": 0.8850729086722947,
+      "tunnel": 0.994041285379868,
+      "dga": 0.920613087050501
+    },
+    "recall": {
+      "legit": 0.9226,
+      "tunnel": 0.9342,
+      "dga": 0.937
+    },
+    "f1": {
+      "legit": 0.9034469251860556,
+      "tunnel": 0.9631920816579029,
+      "dga": 0.9287342650411339
+    },
+    "confusion": [
+      [
+        4613,
+        12,
+        375
+      ],
+      [
+        300,
+        4671,
+        29
+      ],
+      [
+        299,
+        16,
+        4685
+      ]
+    ]
+  }
+}

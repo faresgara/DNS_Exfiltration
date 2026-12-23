@@ -60,5 +60,27 @@ tunnel DNS (`192.168.56.11`, domaine `tunnel.test`) et une machine DGA (`192.168
 statistiques d'utilisation de Streamlit sont désactivées et rien n'est envoyé sur le réseau
 (voir `.streamlit/config.toml`). Le fichier analysé reste sur la machine.
 
-**Limite actuelle :** sans modèle de classification, l'outil fonctionne avec les règles seules et
-le score ne dépasse pas 60 (« suspect »).
+**Limite actuelle :** le modèle de classification n'est pas encore relié au score. L'outil
+fonctionne donc avec les règles seules et le score ne dépasse pas 60 (« suspect »).
+
+## Modèle de classification
+
+Le modèle classe un nom de domaine en `legit`, `tunnel` ou `dga`. Il est fourni dans `models/`,
+avec ses résultats sur le jeu de validation (`classifier.metrics.json`).
+
+Les données ne sont pas publiées, car certaines sources n'ont pas de licence claire. Pour
+reconstruire le modèle, placez les fichiers publics dans `data/raw/`, puis lancez :
+
+```powershell
+python lab/build_dataset.py
+python -m dnsexfil train --data data/processed/train.csv --output models/classifier.joblib
+```
+
+| Classe | Source | Emplacement |
+|---|---|---|
+| legit | [Cisco Umbrella top 1M](https://s3-us-west-1.amazonaws.com/umbrella-static/index.html) | `data/raw/umbrella/top-1m.csv.zip` |
+| dga | [chrmor/DGA_domains_dataset](https://github.com/chrmor/DGA_domains_dataset), Cucchiarelli et al. (2021), <https://doi.org/10.1016/j.eswa.2020.114551> | `data/raw/dga/dga_domains_full.csv` |
+| tunnel | [GraphTunnel](https://github.com/ggyggy666/DNS-Tunnel-Datasets) et noms synthétiques | `data/raw/graphtunnel/*.pcap` |
+
+**Attention :** ne chargez que des fichiers `.joblib` produits par ce projet. Charger un fichier
+inconnu peut exécuter du code.

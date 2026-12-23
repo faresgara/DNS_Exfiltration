@@ -3,25 +3,28 @@
 ``pcap`` and ``live`` run the same analysis without the classifier (rules-only mode): windows,
 rules, score, JSON alerts and CSV report, then totals and the ranking of the machines. Only the
 packet source differs. With ``--verbose`` they also print the indicators and verdicts of every
-window. ``train`` does nothing yet. The analysis itself is in analysis.py, shared with the
-graphical interface.
+window. ``train`` trains the domain name classifier, which the score does not use yet (Phase 9).
+The analysis itself is in analysis.py, shared with the graphical interface.
 """
 
 import argparse
+import json
 import logging
 import signal
 import sys
 import threading
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import nullcontext
+from dataclasses import asdict
 from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from scapy.interfaces import NetworkInterface
 from scapy.packet import Packet
 
-from dnsexfil.alerts import AlertWriter, OutputError, prepare_output
+from dnsexfil.alerts import AlertWriter, OutputError, open_output, prepare_output
 from dnsexfil.analysis import RULES_ONLY_WARNING, analyse_packets
 from dnsexfil.capture import (CaptureError, LiveCapture, find_interface, list_interfaces,
                               open_interface, read_pcap)
@@ -31,12 +34,13 @@ from dnsexfil.records import DecodeStats, GroupStats, Verdict, WindowResult
 from dnsexfil.report import MachineSummary, write_report
 from dnsexfil.scoring import is_alert
 
+if TYPE_CHECKING:
+    from dnsexfil.classifier import Metrics
+
 logger = logging.getLogger(__name__)
 
 EXIT_OK = 0
 EXIT_ERROR = 1
-# A command that did nothing must not report success to a script that calls it.
-EXIT_NOT_IMPLEMENTED = 1
 
 
 def _positive_seconds(text: str) -> int:
@@ -97,6 +101,9 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--data", required=True, metavar="PATH", help="training CSV file")
     train.add_argument("--output", required=True, metavar="PATH",
                        help="where to save the trained model (.joblib)")
+    train.add_argument("--validation", metavar="PATH",
+                       help="CSV file used to measure the model "
+                            "(default: validation.csv next to the training file)")
 
     return parser
 
@@ -304,6 +311,56 @@ def run_live(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def format_metrics(metrics: "Metrics") -> str:
+    """Precision, recall, F1 and confusion matrix, as printed after a training."""
+    classes = list(metrics.precision)
+    lines = [f"Accuracy:       {metrics.accuracy:.2%} of {metrics.names} names", "",
+             f"  {'Class':<8} {'Precision':>9} {'Recall':>8} {'F1':>8}"]
+    lines += [f"  {label:<8} {metrics.precision[label]:>9.2%} {metrics.recall[label]:>8.2%} "
+              f"{metrics.f1[label]:>8.2%}" for label in classes]
+    lines += ["", "Confusion matrix (rows: true class, columns: predicted class):",
+              f"  {'':<8} " + " ".join(f"{label:>8}" for label in classes)]
+    lines += [f"  {label:<8} " + " ".join(f"{count:>8}" for count in row)
+              for label, row in zip(classes, metrics.confusion)]
+    return "\n".join(lines)
+
+
+def run_train(args: argparse.Namespace) -> int:
+    """Train the classifier, measure it on the validation set and save it."""
+    # Imported here: scikit-learn is slow to load, and pcap and live must start fast.
+    from dnsexfil import classifier
+
+    data = Path(args.data)
+    validation = Path(args.validation) if args.validation else data.with_name("validation.csv")
+    try:
+        # Also protects the dataset: "--output train.csv" by mistake would replace it.
+        if Path(args.output).suffix != ".joblib":
+            raise classifier.ModelError(f"The model file must end with .joblib: {args.output}")
+        output = prepare_output(args.output)
+        names, labels = classifier.read_dataset(data)
+        # Read before the training, so that a wrong path is reported at once.
+        validation_set = classifier.read_dataset(validation)
+        if not validation_set[0]:
+            raise classifier.DatasetError(f"The validation file is empty: {validation}")
+        model = classifier.train(names, labels)
+        model.metrics = classifier.evaluate(model, *validation_set)
+        classifier.save_model(model, output)
+        metrics_path = output.with_suffix(".metrics.json")
+        with open_output(metrics_path) as file:
+            json.dump({"training_file": data.name, "training_names": model.training_names,
+                       "versions": model.versions, "validation_file": validation.name,
+                       "validation": asdict(model.metrics)}, file, indent=2)
+            file.write("\n")
+    except (classifier.DatasetError, classifier.ModelError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_ERROR
+    print(f"Trained on:     {model.training_names} names ({data})")
+    print(f"Validated on:   {validation}")
+    print(format_metrics(model.metrics))
+    print(f"\nModel saved:    {output}\nMetrics saved:  {metrics_path}")
+    return EXIT_OK
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line and return the exit code.
 
@@ -311,12 +368,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
-    commands = {"pcap": run_pcap, "live": run_live}
-    if args.command in commands:
-        try:
-            return commands[args.command](args)
-        except (ConfigError, OutputError, CaptureError) as error:
-            print(f"error: {error}", file=sys.stderr)
-            return EXIT_ERROR
-    print(f"{args.command}: not implemented yet", file=sys.stderr)
-    return EXIT_NOT_IMPLEMENTED
+    commands = {"pcap": run_pcap, "live": run_live, "train": run_train}
+    try:
+        return commands[args.command](args)
+    except (ConfigError, OutputError, CaptureError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_ERROR

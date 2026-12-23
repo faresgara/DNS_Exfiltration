@@ -16,6 +16,9 @@ matplotlib==3.11.2
 PyYAML==6.0.5
 tldextract==5.4.0
 
+# Demo interface (gui/app.py), local only
+streamlit==1.69.0
+
 # Tests and style
 pytest==9.2.0
 flake8==7.5.0

@@ -49,3 +49,14 @@ def test_text_file_is_a_clear_error(tmp_path: Path) -> None:
     text_file.write_text("This is not a capture.\n", encoding="utf-8")
     with pytest.raises(CaptureError, match="Not a valid PCAP"):
         read_pcap(text_file)
+
+
+def test_refused_file_is_closed(tmp_path: Path) -> None:
+    # On Windows an open file cannot be deleted: this fails if the file was left open.
+    text_file = tmp_path / "notes.pcap"
+    text_file.write_bytes(b"This is not a capture.\n")
+    with pytest.raises(CaptureError) as caught:
+        read_pcap(text_file)
+    text_file.unlink()  # while the exception, and what it references, is still alive
+    assert caught.value is not None
+    assert not text_file.exists()

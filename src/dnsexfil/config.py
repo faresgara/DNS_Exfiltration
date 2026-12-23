@@ -20,6 +20,8 @@ SCORE_KEYS = ("rule_points_cap", "model_points_max", "malicious_probability",
               "names_for_full_model_points", "levels")
 LEVEL_KEYS = ("suspect", "critical")
 MAX_SCORE = 100
+# The real file is about 4 KB. The limit stops a huge upload from being parsed at all.
+MAX_CONFIG_BYTES = 100_000
 
 
 class ConfigError(Exception):
@@ -34,16 +36,31 @@ def load_config(path: Path) -> Config:
     if not path.is_file():
         raise ConfigError(f"Configuration path is not a file: {path}")
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as error:
-        raise ConfigError(f"{path}: cannot be read as UTF-8 text ({error})") from error
+        content = path.read_bytes()
+    except OSError as error:
+        raise ConfigError(f"{path}: cannot be read ({error.strerror})") from error
+    return config_from_bytes(content, str(path))
+
+
+def config_from_bytes(content: bytes, source: str) -> Config:
+    """Validate the raw content of a rules file, for example one uploaded in the interface.
+
+    ``source`` names the file in error messages.
+    """
+    if len(content) > MAX_CONFIG_BYTES:
+        raise ConfigError(f"{source}: too large for a rules file "
+                          f"({len(content)} bytes, limit {MAX_CONFIG_BYTES})")
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ConfigError(f"{source}: cannot be read as UTF-8 text ({error})") from error
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as error:
         mark = getattr(error, "problem_mark", None)
         where = f" at line {mark.line + 1}" if mark is not None else ""
-        raise ConfigError(f"{path}: invalid YAML{where}") from error
-    return parse_config(data, str(path))
+        raise ConfigError(f"{source}: invalid YAML{where}") from error
+    return parse_config(data, source)
 
 
 def parse_config(data: object, source: str) -> Config:

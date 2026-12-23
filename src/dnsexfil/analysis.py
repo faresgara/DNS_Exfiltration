@@ -1,0 +1,108 @@
+"""Run a whole analysis and keep its results in memory.
+
+The command line and the graphical interface both call ``analyse_packets``, so they cannot give
+different results: they share this function, which feeds the same ``Pipeline`` as live mode.
+"""
+
+import tempfile
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from scapy.packet import Packet
+
+from dnsexfil.alerts import AlertWriter
+from dnsexfil.capture import CaptureError, read_pcap
+from dnsexfil.decoder import decode_stream
+from dnsexfil.pipeline import Pipeline, WindowCallback
+from dnsexfil.records import Config, DecodeStats, Verdict, WindowResult
+from dnsexfil.report import MachineSummary
+from dnsexfil.scoring import is_alert
+
+RULES_ONLY_WARNING = "No classifier model loaded: rules-only mode, scores cannot exceed {cap}."
+MAX_CAPTURE_BYTES = 200 * 1024 * 1024  # same limit as the upload widget of the interface
+
+
+@dataclass(frozen=True, slots=True)
+class TimelinePoint:
+    """The highest score of one machine in one window."""
+
+    window_end: float
+    host: str
+    score: int
+
+
+@dataclass
+class AnalysisResult:
+    """Everything an analysis produced: totals, ranking, alerts and scores over time."""
+
+    stats: DecodeStats
+    rows: list[MachineSummary]
+    alerts: list[Verdict] = field(default_factory=list)
+    timeline: list[TimelinePoint] = field(default_factory=list)
+    windows: int = 0
+    late_events: int = 0
+
+
+def machine_scores(verdicts: Iterable[Verdict]) -> dict[str, int]:
+    """The highest score of each machine among one window's verdicts."""
+    best: dict[str, int] = {}
+    for verdict in verdicts:
+        best[verdict.machine] = max(best.get(verdict.machine, 0), verdict.score)
+    return best
+
+
+def analyse_packets(packets: Iterable[Packet], config: Config,
+                    alert_writer: AlertWriter | None = None,
+                    on_window: WindowCallback | None = None) -> AnalysisResult:
+    """Decode the packets, analyse them window by window and return all the results.
+
+    ``alert_writer`` also writes each alert to a file as soon as its window closes;
+    ``on_window`` is called after each window (the CLI uses it for ``--verbose``).
+    """
+    stats = DecodeStats()
+    alerts: list[Verdict] = []
+    timeline: list[TimelinePoint] = []
+
+    def collect(window: WindowResult, verdicts: list[Verdict]) -> None:
+        alerts.extend(verdict for verdict in verdicts if is_alert(verdict))
+        timeline.extend(TimelinePoint(window.end, host, score)
+                        for host, score in machine_scores(verdicts).items())
+        if on_window is not None:
+            on_window(window, verdicts)
+
+    pipeline = Pipeline(config, alert_writer, collect)
+    for event in decode_stream(packets, stats):
+        pipeline.process(event)
+    rows = pipeline.finish()
+    return AnalysisResult(stats=stats, rows=rows, alerts=alerts, timeline=timeline,
+                          windows=pipeline.windows, late_events=pipeline.late_events)
+
+
+def analyse_capture_bytes(content: bytes, config: Config, name: str) -> AnalysisResult:
+    """Analyse a capture received as bytes, for example a file uploaded in the interface.
+
+    Scapy reads files, so the bytes go to a private temporary folder that is deleted
+    afterwards. The temporary file has a fixed name: the user's file name is only used in
+    messages, never as a path. ``read_pcap`` still checks that the content is a capture.
+    """
+    if not content:
+        raise CaptureError(f"The file is empty: {name}")
+    if len(content) > MAX_CAPTURE_BYTES:
+        raise CaptureError(f"The file is too large: {name} "
+                           f"({len(content) // (1024 * 1024)} MB, limit "
+                           f"{MAX_CAPTURE_BYTES // (1024 * 1024)} MB)")
+    # ignore_cleanup_errors: on Windows a file still open cannot be deleted; that must not
+    # hide the analysis result. The folder is in the system's temporary directory anyway.
+    with tempfile.TemporaryDirectory(prefix="dnsexfil-", ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "capture.pcap"
+        path.write_bytes(content)
+        try:
+            packets = read_pcap(path)
+        except CaptureError as error:
+            # The temporary path means nothing to the user: name their own file instead.
+            raise CaptureError(str(error).replace(str(path), name)) from error
+        try:
+            return analyse_packets(packets, config)
+        finally:
+            packets.close()  # closes the file before the folder is deleted

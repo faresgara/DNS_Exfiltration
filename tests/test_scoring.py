@@ -4,8 +4,8 @@ import pytest
 
 from dnsexfil.config import parse_config
 from dnsexfil.records import RuleResult
-from dnsexfil.scoring import (CRITICAL, NORMAL, SUSPECT, level, make_verdict, model_points,
-                              round_half_up, rule_points, total_score)
+from dnsexfil.scoring import (CRITICAL, NORMAL, SUSPECT, is_alert, level, make_verdict,
+                              model_points, round_half_up, rule_points, total_score)
 from tests.test_config import VALID
 
 SETTINGS = parse_config(VALID, "test").score  # cap 60, model 40, 20 names, levels 40 / 70
@@ -85,3 +85,9 @@ def test_machine_level_verdict_has_no_parent_domain() -> None:
                            malicious_share=1.0, distinct_names=20, settings=SETTINGS)
     assert verdict.parent_domain is None
     assert (verdict.score, verdict.level) == (70, CRITICAL)
+
+
+@pytest.mark.parametrize("points, expected", [(39, False), (40, True), (70, True)])
+def test_alerts_start_at_suspect(points: int, expected: bool) -> None:
+    verdict = make_verdict(0.0, 60.0, "10.0.0.1", "x.test", [rule(points)], 0.0, 0, SETTINGS)
+    assert is_alert(verdict) is expected

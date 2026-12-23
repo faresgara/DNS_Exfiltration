@@ -5,6 +5,7 @@ alerts while the capture is still running (live mode).
 """
 
 import json
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
@@ -62,6 +63,11 @@ def alert_record(verdict: Verdict) -> dict[str, object]:
 def format_alert(verdict: Verdict) -> str:
     """One alert as one line of JSON. Non-ASCII characters are kept as they are."""
     return json.dumps(alert_record(verdict), ensure_ascii=False)
+
+
+def alerts_jsonl_text(verdicts: Iterable[Verdict]) -> str:
+    """Several alerts as JSON Lines text: what ``AlertWriter`` puts in the file."""
+    return "".join(format_alert(verdict) + "\n" for verdict in verdicts)
 
 
 class AlertWriter:

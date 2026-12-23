@@ -53,6 +53,11 @@ def level(score: int, settings: ScoreConfig) -> str:
     return NORMAL
 
 
+def is_alert(verdict: Verdict) -> bool:
+    """An alert is raised from level "suspect": one place decides it for every output."""
+    return verdict.level != NORMAL
+
+
 def make_verdict(window_start: float, window_end: float, machine: str,
                  parent_domain: str | None, results: Sequence[RuleResult],
                  malicious_share: float, distinct_names: int,

@@ -1,0 +1,45 @@
+# Streamlit settings for the demo interface, gui/app.py.
+# Streamlit reads this file when it is started from the project folder:
+#     streamlit run gui/app.py
+# The page checks these settings and refuses to start without them.
+
+[server]
+# Only this computer can open the page: other machines on the network cannot reach it.
+address = "127.0.0.1"
+port = 8501
+# Do not open a browser and do not ask for an e-mail address on the first run: the address
+# would be sent to Streamlit. Open the address printed in the terminal yourself.
+headless = true
+# Largest capture accepted, in MB. Same limit as MAX_CAPTURE_BYTES in src/dnsexfil/analysis.py.
+maxUploadSize = 200
+
+[browser]
+# Streamlit sends usage statistics by default. That is a network connection, and this tool is
+# passive: it must not make any.
+gatherUsageStats = false
+serverAddress = "localhost"
+
+[client]
+# Hide the developer menu during the demo.
+toolbarMode = "minimal"
+
+[theme]
+# The font is not set: the default one is bundled with Streamlit, while a web font would be
+# downloaded from the Internet.
+base = "light"
+primaryColor = "#1D4ED8"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F1F5F9"
+textColor = "#0F172A"
+borderColor = "#E2E8F0"
+showWidgetBorder = true
+baseRadius = "8px"
+chartCategoricalColors = ["#DC2626", "#7C3AED", "#2563EB", "#0891B2", "#16A34A", "#CA8A04",
+                          "#DB2777", "#475569"]
+
+[theme.sidebar]
+backgroundColor = "#0F172A"
+secondaryBackgroundColor = "#1E293B"
+textColor = "#E2E8F0"
+borderColor = "#334155"
+primaryColor = "#3B82F6"

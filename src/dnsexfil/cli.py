@@ -3,7 +3,7 @@
 Phase 5: ``pcap`` runs the full analysis without the classifier (rules-only mode): windows,
 rules, score, JSON alerts and CSV report, then prints totals and the ranking of the machines.
 With ``--verbose`` it also prints the indicators and verdicts of every window. ``live`` and
-``train`` do nothing yet.
+``train`` do nothing yet. The analysis itself is in analysis.py, shared with the interface.
 """
 
 import argparse
@@ -16,10 +16,9 @@ from itertools import groupby
 from pathlib import Path
 
 from dnsexfil.alerts import AlertWriter, OutputError, prepare_output
+from dnsexfil.analysis import RULES_ONLY_WARNING, analyse_packets
 from dnsexfil.capture import CaptureError, read_pcap
 from dnsexfil.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
-from dnsexfil.decoder import decode_stream
-from dnsexfil.pipeline import Pipeline
 from dnsexfil.records import DecodeStats, GroupStats, Verdict, WindowResult
 from dnsexfil.report import MachineSummary, write_report
 
@@ -179,34 +178,28 @@ def run_pcap(args: argparse.Namespace) -> int:
     except (ConfigError, OutputError, CaptureError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_ERROR
-    logger.warning("No classifier model loaded: rules-only mode, scores cannot exceed %d.",
-                   config.score.rule_points_cap)
+    logger.warning(RULES_ONLY_WARNING.format(cap=config.score.rule_points_cap))
 
     def show(window: WindowResult, verdicts: list[Verdict]) -> None:
         print(format_window(window))
         print(format_verdicts(verdicts) + "\n")
 
-    stats = DecodeStats()
     try:
         with AlertWriter(alerts_path) if alerts_path else nullcontext() as writer:
-            pipeline = Pipeline(config, writer, show if args.verbose else None)
-            for event in decode_stream(packets, stats):
-                pipeline.process(event)
-            rows = pipeline.finish()
-            alerts_written = writer.count if writer else 0
+            result = analyse_packets(packets, config, writer, show if args.verbose else None)
         if report_path:
-            write_report(report_path, rows)
+            write_report(report_path, result.rows)
     except (CaptureError, OutputError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_ERROR
 
-    print(format_totals(args.file, stats))
+    print(format_totals(args.file, result.stats))
     if args.verbose:
-        print(f"Windows:        {pipeline.windows} of {config.window_seconds:g} s "
-              f"({pipeline.late_events} late events skipped)")
-    print("\n" + format_ranking(rows))
+        print(f"Windows:        {result.windows} of {config.window_seconds:g} s "
+              f"({result.late_events} late events skipped)")
+    print("\n" + format_ranking(result.rows))
     if alerts_path:
-        print(f"\nAlerts written: {alerts_written} to {alerts_path}")
+        print(f"\nAlerts written: {len(result.alerts)} to {alerts_path}")
     if report_path:
         print(f"Report written: {report_path}")
     return EXIT_OK

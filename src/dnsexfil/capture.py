@@ -32,8 +32,15 @@ def read_pcap(path: Path) -> Iterator[Packet]:
     if not path.is_file():
         raise CaptureError(f"Not a file: {path}")
     try:
-        reader = PcapReader(str(path))
+        file = path.open("rb")
+    except OSError as error:
+        raise CaptureError(f"Cannot open {path}: {error.strerror}") from error
+    try:
+        reader = PcapReader(file)
     except (Scapy_Exception, EOFError, OSError) as error:
+        # Scapy leaves the file open when it refuses it. Close it here: on Windows an open
+        # file cannot be deleted (the interface deletes its temporary copy of each upload).
+        file.close()
         raise CaptureError(f"Not a valid PCAP or PCAPNG file: {path}") from error
     return _packets(reader)
 

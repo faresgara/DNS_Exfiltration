@@ -13,7 +13,7 @@ from dnsexfil.features import WindowAggregator
 from dnsexfil.records import Config, DnsEvent, Verdict, WindowResult
 from dnsexfil.report import MachineSummary, Ranking
 from dnsexfil.rules import evaluate_group, evaluate_machine
-from dnsexfil.scoring import NORMAL, make_verdict
+from dnsexfil.scoring import is_alert, make_verdict
 
 WindowCallback = Callable[[WindowResult, list[Verdict]], None]
 
@@ -71,7 +71,7 @@ class Pipeline:
         self._ranking.add_window(window, verdicts)
         if self._alert_writer is not None:
             for verdict in verdicts:
-                if verdict.level != NORMAL:  # alerts start at "suspect"
+                if is_alert(verdict):
                     self._alert_writer.write(verdict)
         if self._on_window is not None:
             self._on_window(window, verdicts)

@@ -1,6 +1,7 @@
 """CSV summary report (BF9): one line per machine, highest score first."""
 
 import csv
+import io
 import ipaddress
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -8,7 +9,7 @@ from pathlib import Path
 
 from dnsexfil.alerts import OutputError, iso_time, open_output
 from dnsexfil.records import Verdict, WindowResult
-from dnsexfil.scoring import NORMAL
+from dnsexfil.scoring import NORMAL, is_alert
 
 COLUMNS = ["host", "max_score", "level", "parent_domain", "alerts", "windows",
            "first_alert", "last_alert"]
@@ -44,7 +45,7 @@ class Ranking:
                 summary.max_score = verdict.score
                 summary.level = verdict.level
                 summary.parent_domain = verdict.parent_domain
-            if verdict.level != NORMAL:
+            if is_alert(verdict):
                 summary.alerts += 1
                 if summary.first_alert is None:
                     summary.first_alert = verdict.window_end
@@ -78,12 +79,20 @@ def report_row(summary: MachineSummary) -> dict[str, object]:
     }
 
 
+def report_csv_text(rows: Iterable[MachineSummary]) -> str:
+    """The whole CSV report as text: what ``write_report`` puts in the file, byte for byte."""
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=COLUMNS)
+    writer.writeheader()
+    writer.writerows(report_row(summary) for summary in rows)
+    return buffer.getvalue()
+
+
 def write_report(path: Path, rows: Iterable[MachineSummary]) -> None:
     """Write the CSV report (an existing file is replaced)."""
+    text = report_csv_text(rows)
     with open_output(path) as file:
-        writer = csv.DictWriter(file, fieldnames=COLUMNS)
-        writer.writeheader()
         try:
-            writer.writerows(report_row(summary) for summary in rows)
+            file.write(text)
         except OSError as error:
             raise OutputError(f"Cannot write {path}: {error.strerror}") from error

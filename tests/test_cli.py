@@ -80,6 +80,29 @@ def test_pcap_verbose_prints_the_window_tables(
     assert "Windows:" in output
 
 
+def test_pcap_verbose_prints_the_triggered_rules(
+        generated: Generated, capsys: pytest.CaptureFixture[str]) -> None:
+    folder, _ = generated
+    assert main(["pcap", str(folder / "tunnel.pcap"), "--verbose"]) == 0
+    output = capsys.readouterr().out
+    assert "Triggered rules:" in output
+    assert "R1 R2 R3 R4 R5  (weights 60)" in output
+    assert "unique subdomains in 60 s (limit 50)" in output
+
+
+def test_pcap_with_invalid_config_is_one_clear_message(
+        generated: Generated, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    folder, _ = generated
+    config = tmp_path / "rules.yaml"
+    text = Path("config/rules.yaml").read_text(encoding="utf-8")
+    config.write_text(text.replace("threshold: 50", "threshold: abc"), encoding="utf-8")
+    assert main(["pcap", str(folder / "tunnel.pcap"), "--config", str(config)]) == 1
+    error = capsys.readouterr().err
+    assert "rules.R4.threshold must be a number, got 'abc'" in error
+    assert "Traceback" not in error
+    assert len(error.strip().splitlines()) == 1
+
+
 def test_pcap_without_verbose_prints_no_window(generated: Generated,
                                                capsys: pytest.CaptureFixture[str]) -> None:
     folder, _ = generated

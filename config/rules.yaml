@@ -1,0 +1,79 @@
+# Detection rules of the DNS Exfiltration Detector.
+#
+# Each rule compares one indicator, measured in a time window, with a limit ("threshold").
+# The rule triggers when the measured value is GREATER THAN OR EQUAL TO the threshold, and its
+# weight is added to the machine's score. Phase 5 caps the sum of rule weights at 60, so the
+# rules alone can never reach the "critical" level (70): the classifier must agree.
+#
+# Every rule has three settings:
+#   enabled:   true or false. A disabled rule never triggers.
+#   threshold: the limit. Shares (R5, R6) are written from 0 to 1: 0.5 means 50 %.
+#   weight:    points added to the score when the rule triggers (a whole number).
+#
+# The values below are the STARTING values of the plan: reasoned guesses, not measurements.
+# They will be calibrated in Phase 9 on the training captures (*_1.pcap) and the validation
+# set only, never on the final test set, and each change will be justified here.
+
+# Length of one time window, in seconds. Indicators are measured per window.
+window_seconds: 60
+
+# Rules on an average or a share (R1, R2, R5, R6) need at least this many samples in the
+# window (queries for a group, responses for a machine). One odd query is not evidence:
+# a single TXT query would otherwise give a TXT share of 100 %.
+min_samples: 20
+
+rules:
+  # --- Group level: one (machine, registered domain) pair. Reveals tunnels. ---------------
+
+  R1:
+    # Mean subdomain length, in characters, dots between labels ignored.
+    # A tunnel fills its labels with encoded data (up to 63 characters per label); usual
+    # subdomains ("www", "mail", "cdn") are a few characters long.
+    enabled: true
+    threshold: 40
+    weight: 10
+
+  R2:
+    # Mean Shannon entropy of the subdomain, in bits per character.
+    # base32 data approaches log2(32) = 5 bits; words stay around 2 to 3.
+    enabled: true
+    threshold: 3.8
+    weight: 10
+
+  R3:
+    # Queries per minute sent by the machine for this one registered domain.
+    # About 7,000 to 10,000 queries carry 1 MB (cahier des charges), so tunnels are fast.
+    enabled: true
+    threshold: 100
+    weight: 10
+
+  R4:
+    # Distinct subdomains under this registered domain in the window (case ignored).
+    # Each tunnel query carries new data, so every name differs; normal browsing repeats
+    # the same few names ("www", "api"). The strongest group rule, hence the higher weight.
+    enabled: true
+    threshold: 50
+    weight: 20
+
+  R5:
+    # Share of TXT and NULL queries (0 to 1). These types carry free data in the response,
+    # which tunnels use as their return channel; browsing asks for A and AAAA.
+    enabled: true
+    threshold: 0.5
+    weight: 10
+
+  # --- Machine level: all domains of one machine together. Reveals DGA. -------------------
+
+  R6:
+    # Share of the machine's responses answered NXDOMAIN ("this domain does not exist").
+    # A DGA tries many random names until one exists, so most answers are NXDOMAIN.
+    enabled: true
+    threshold: 0.5
+    weight: 20
+
+  R7:
+    # Distinct registered domains answered NXDOMAIN in the window. Separates a DGA (many
+    # different dead domains) from a user who mistypes one name several times.
+    enabled: true
+    threshold: 20
+    weight: 10

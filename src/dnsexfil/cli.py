@@ -1,8 +1,8 @@
 """Command-line interface with three sub-commands: live, pcap and train.
 
-Phase 3: ``pcap`` decodes a capture, measures each time window and prints totals; with
-``--verbose`` it also prints the indicators of every window. ``live`` and ``train`` do
-nothing yet.
+Phase 4: ``pcap`` decodes a capture, measures each time window, applies the threshold rules
+and prints totals; with ``--verbose`` it also prints the indicators and the triggered rules of
+every window. ``live`` and ``train`` do nothing yet.
 """
 
 import argparse
@@ -14,9 +14,11 @@ from itertools import groupby
 from pathlib import Path
 
 from dnsexfil.capture import CaptureError, read_pcap
+from dnsexfil.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
 from dnsexfil.decoder import decode_stream
 from dnsexfil.features import WindowAggregator
-from dnsexfil.records import DecodeStats, GroupStats, WindowResult
+from dnsexfil.records import Config, DecodeStats, GroupStats, RuleResult, WindowResult
+from dnsexfil.rules import evaluate_group, evaluate_machine
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -50,7 +52,9 @@ def build_parser() -> argparse.ArgumentParser:
     pcap.add_argument("--alerts", metavar="PATH", help="write JSON Lines alerts to this file")
     pcap.add_argument("--report", metavar="PATH", help="write the CSV report to this file")
     pcap.add_argument("--verbose", action="store_true",
-                      help="print the indicators of every time window")
+                      help="print the indicators and triggered rules of every time window")
+    pcap.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, metavar="PATH",
+                      help=f"rules file (default: {DEFAULT_CONFIG_PATH.as_posix()})")
 
     train = subparsers.add_parser(
         "train",
@@ -125,26 +129,64 @@ def format_window(window: WindowResult) -> str:
     return "\n".join(lines)
 
 
+def triggered_rules(window: WindowResult,
+                    config: Config) -> list[tuple[str, str | None, list[RuleResult]]]:
+    """(machine, parent domain or None for machine level, rules) for every hit in a window."""
+    hits: list[tuple[str, str | None, list[RuleResult]]] = []
+    for group in window.groups:
+        results = evaluate_group(group, config)
+        if results:
+            hits.append((group.machine, group.registered_domain, results))
+    for machine in window.machines:
+        results = evaluate_machine(machine, config)
+        if results:
+            hits.append((machine.machine, None, results))
+    return hits
+
+
+def format_rules(hits: list[tuple[str, str | None, list[RuleResult]]]) -> str:
+    """The triggered rules of a window, with their reasons."""
+    lines = ["Triggered rules:"]
+    if not hits:
+        lines.append("  (none)")
+    for machine, domain, results in hits:
+        where = "(machine level)" if domain is None else _cut(domain or "(none)", DOMAIN_WIDTH)
+        ids = " ".join(result.rule_id for result in results)
+        weights = sum(result.weight for result in results)
+        lines.append(f"  {machine:<16} {where:<{DOMAIN_WIDTH}} {ids}  (weights {weights})")
+        lines.extend(f"      {result.rule_id}  {result.reason}" for result in results)
+    return "\n".join(lines)
+
+
 def run_pcap(args: argparse.Namespace) -> int:
-    """Decode every packet of a PCAP file, measure each window and print the totals."""
+    """Decode a PCAP file, measure each window, apply the rules and print the totals."""
+    try:
+        config = load_config(args.config)
+    except ConfigError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_ERROR
     if args.alerts or args.report:
         print("note: --alerts and --report are not implemented yet", file=sys.stderr)
     stats = DecodeStats()
-    aggregator = WindowAggregator()
+    aggregator = WindowAggregator(config.window_seconds)
     windows = 0
+
+    def show(window: WindowResult) -> None:
+        if args.verbose:
+            print(format_window(window))
+            print(format_rules(triggered_rules(window, config)) + "\n")
+
     try:
         for event in decode_stream(read_pcap(Path(args.file)), stats):
             for window in aggregator.add(event):
                 windows += 1
-                if args.verbose:
-                    print(format_window(window) + "\n")
+                show(window)
     except CaptureError as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_ERROR
     for window in aggregator.flush():
         windows += 1
-        if args.verbose:
-            print(format_window(window) + "\n")
+        show(window)
     print(format_totals(args.file, stats))
     if args.verbose:
         print(f"Windows:        {windows} of {aggregator.window_seconds:g} s "

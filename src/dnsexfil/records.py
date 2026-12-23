@@ -95,6 +95,35 @@ class WindowResult:
     machines: tuple[MachineStats, ...]  # every machine seen in the window
 
 
+@dataclass(frozen=True, slots=True)
+class RuleConfig:
+    """Settings of one rule, read from config/rules.yaml."""
+
+    enabled: bool
+    threshold: float  # the rule triggers when the measured value is >= threshold
+    weight: int  # points added to the score when the rule triggers
+
+
+@dataclass(frozen=True, slots=True)
+class Config:
+    """The validated content of config/rules.yaml."""
+
+    window_seconds: float
+    min_samples: int  # samples needed before a rule on an average or a share may trigger
+    rules: dict[str, RuleConfig]  # "R1" to "R7"
+
+
+@dataclass(frozen=True, slots=True)
+class RuleResult:
+    """A triggered rule: what was measured, against which limit, and why it matters."""
+
+    rule_id: str
+    measured: float
+    limit: float
+    weight: int
+    reason: str  # readable sentence with the measured value and the limit
+
+
 @dataclass(slots=True)
 class DecodeStats:
     """Counters filled while decoding a packet source."""

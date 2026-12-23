@@ -115,7 +115,7 @@ def test_late_event_is_counted_and_skipped() -> None:
 
 
 def test_no_event_gives_no_window() -> None:
-    assert WindowAggregator().flush() == []
+    assert WindowAggregator(60.0).flush() == []
 
 
 # --- Group level --------------------------------------------------------------------------

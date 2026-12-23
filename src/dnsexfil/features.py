@@ -20,8 +20,6 @@ from dnsexfil.records import (DnsEvent, GroupStats, MachineStats, QueryFeatures,
 
 logger = logging.getLogger(__name__)
 
-# Default only: from Phase 4 the window length is read from config/rules.yaml.
-DEFAULT_WINDOW_SECONDS = 60.0
 TUNNEL_TYPES = frozenset({"TXT", "NULL"})
 NXDOMAIN = "NXDOMAIN"
 
@@ -189,7 +187,8 @@ class WindowAggregator:
     does not grow with the length of the capture.
     """
 
-    def __init__(self, window_seconds: float = DEFAULT_WINDOW_SECONDS) -> None:
+    def __init__(self, window_seconds: float) -> None:
+        """``window_seconds`` comes from config/rules.yaml."""
         if not window_seconds > 0:
             raise ValueError(f"window length must be positive, got {window_seconds}")
         self.window_seconds = window_seconds

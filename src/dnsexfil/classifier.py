@@ -7,6 +7,7 @@ it trains fast, and the weight of every n-gram can be read.
 
 import csv
 import platform
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -172,9 +173,13 @@ def load_model(path: Path) -> DomainClassifier:
     if not path.is_file():
         raise ModelError(f"Model not found: {path}")
     try:
-        content = joblib.load(path)
+        with warnings.catch_warnings():
+            # scikit-learn only warns about another version; it is refused below instead.
+            warnings.simplefilter("ignore")
+            content = joblib.load(path)
     except Exception as error:  # a damaged file can raise almost any exception
-        raise ModelError(f"Not a valid model file: {path}") from error
+        raise ModelError(f"Not a valid model file: {path} (damaged, or trained with other "
+                         "library versions)") from error
     if not isinstance(content, dict) or content.get("format") != MODEL_FORMAT:
         raise ModelError(f"Not a model of this program: {path}")
     model = content.get("model")

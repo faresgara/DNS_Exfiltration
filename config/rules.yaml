@@ -2,7 +2,7 @@
 #
 # Each rule compares one indicator, measured in a time window, with a limit ("threshold").
 # The rule triggers when the measured value is GREATER THAN OR EQUAL TO the threshold, and its
-# weight is added to the machine's score. Phase 5 caps the sum of rule weights at 60, so the
+# weight is added to the machine's score. The score section caps the sum of rule weights at 60, so the
 # rules alone can never reach the "critical" level (70): the classifier must agree.
 #
 # Every rule has three settings:
@@ -10,9 +10,14 @@
 #   threshold: the limit. Shares (R5, R6) are written from 0 to 1: 0.5 means 50 %.
 #   weight:    points added to the score when the rule triggers (a whole number).
 #
-# The values below are the STARTING values of the plan: reasoned guesses, not measurements.
-# They will be calibrated in Phase 9 on the training captures (*_1.pcap) and the validation
-# set only, never on the final test set, and each change will be justified here.
+# Calibration (Phase 9). "Measured" lines give the median per window, from:
+#   tunnels: GraphTunnel training and validation captures (iodine-txt, iodine-private,
+#            iodine-cname, dnscat2-txt, dnscat2-cname). Groups with 20 queries or more for R1, R2.
+#   DGA:     the synthetic dga.pcap.    normal: the highest group of the synthetic normal.pcap.
+# The test captures were not used. Limit of this calibration: no real normal traffic was
+# available, so false alerts still have to be checked on the laboratory capture normal_1.
+# Every threshold kept its starting value, because it already separates tunnels from normal
+# traffic. Three weights changed: R4, R6 and R7.
 
 # Length of one time window, in seconds. Indicators are measured per window.
 window_seconds: 60
@@ -29,6 +34,8 @@ rules:
     # Mean subdomain length, in characters, dots between labels ignored.
     # A tunnel fills its labels with encoded data (up to 63 characters per label); usual
     # subdomains ("www", "mail", "cdn") are a few characters long.
+    # Measured: 87, 86, 179 and 175; normal 12. Exception: iodine-cname 22, because it sends
+    # mostly short "pings" (see R4).
     enabled: true
     threshold: 40
     weight: 10
@@ -36,6 +43,8 @@ rules:
   R2:
     # Mean Shannon entropy of the subdomain, in bits per character.
     # base32 data approaches log2(32) = 5 bits; words stay around 2 to 3.
+    # Measured: iodine 5.6, dnscat2 3.9 (hexadecimal cannot exceed log2(16) = 4, so the
+    # limit must stay below 4); normal 3.0. Exception: iodine-cname 3.2.
     enabled: true
     threshold: 3.8
     weight: 10
@@ -43,6 +52,7 @@ rules:
   R3:
     # Queries per minute sent by the machine for this one registered domain.
     # About 7,000 to 10,000 queries carry 1 MB (cahier des charges), so tunnels are fast.
+    # Measured: 153 to 293 in the five captures; normal 9.
     enabled: true
     threshold: 100
     weight: 10
@@ -51,13 +61,19 @@ rules:
     # Distinct subdomains under this registered domain in the window (case ignored).
     # Each tunnel query carries new data, so every name differs; normal browsing repeats
     # the same few names ("www", "api"). The strongest group rule, hence the higher weight.
+    # Measured: 153 to 293 in the five captures; normal 3.
+    # Weight 20 -> 30: a quiet tunnel triggers only R3 and R4, because its names are short.
+    # They gave 30 points, below "suspect" (40). Windows with an alert, with the model:
+    #   iodine-cname 1 of 61 -> 51 of 61; dnscat2-cname 83 of 94 -> 92 of 94.
     enabled: true
     threshold: 50
-    weight: 20
+    weight: 30
 
   R5:
     # Share of TXT and NULL queries (0 to 1). These types carry free data in the response,
     # which tunnels use as their return channel; browsing asks for A and AAAA.
+    # Measured: 100 % for iodine-txt and dnscat2-txt, 0 % for the three captures that use
+    # other types; normal 0 %. Its absence proves nothing, hence the low weight.
     enabled: true
     threshold: 0.5
     weight: 10
@@ -67,16 +83,22 @@ rules:
   R6:
     # Share of the machine's responses answered NXDOMAIN ("this domain does not exist").
     # A DGA tries many random names until one exists, so most answers are NXDOMAIN.
+    # Measured: DGA 93 %; normal 0 %.
+    # Weights R6 20 -> 25 and R7 10 -> 25: together they gave 30 points, so a DGA was never
+    # critical (that needed 100 % of malicious names) and raised no alert without the model.
+    # With 50, critical means "both rules, and at least half of the names look malicious".
+    #   dga.pcap 64 -> 84. One of the two rules alone stays below "suspect".
     enabled: true
     threshold: 0.5
-    weight: 20
+    weight: 25
 
   R7:
     # Distinct registered domains answered NXDOMAIN in the window. Separates a DGA (many
     # different dead domains) from a user who mistypes one name several times.
+    # Measured: DGA 84; normal 0. For the weight, see R6.
     enabled: true
     threshold: 20
-    weight: 10
+    weight: 25
 
 # Risk score, from 0 to 100, computed for every group and every machine in every window:
 #   score = rule_points + model_points   (rounded half up, kept between 0 and 100)
@@ -89,7 +111,7 @@ rules:
 score:
   # Rules alone stop here (rules-only mode, when no model is loaded, stops at this value).
   rule_points_cap: 60
-  # The classifier adds at most this many points (Phase 9).
+  # The classifier adds at most this many points.
   model_points_max: 40
   # A name counts as malicious when P(tunnel) + P(dga) >= this probability (0 to 1).
   malicious_probability: 0.80

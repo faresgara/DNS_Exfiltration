@@ -138,6 +138,15 @@ class RuleResult:
 
 
 @dataclass(frozen=True, slots=True)
+class ModelResult:
+    """What the classifier says about the distinct names of one candidate."""
+
+    malicious_share: float  # share of names called malicious, 0 to 1
+    distinct_names: int
+    reason: str | None  # readable sentence; None when no name is malicious
+
+
+@dataclass(frozen=True, slots=True)
 class Verdict:
     """The score of one candidate in one window: a (machine, domain) group, or a machine."""
 
@@ -150,7 +159,7 @@ class Verdict:
     model_points: float  # 0 in rules-only mode
     score: int  # 0 to 100
     level: str  # "normal", "suspect" or "critical"
-    reasons: tuple[str, ...]
+    reasons: tuple[str, ...]  # one per triggered rule, then the classifier's
 
 
 @dataclass(slots=True)

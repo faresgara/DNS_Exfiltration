@@ -72,7 +72,7 @@ def test_pcap_verbose_prints_the_triggered_rules(
     assert main(["pcap", str(folder / "tunnel.pcap"), "--verbose"]) == 0
     output = capsys.readouterr().out
     assert "Triggered rules:" in output
-    assert "R1 R2 R3 R4 R5  (weights 60)" in output
+    assert "R1 R2 R3 R4 R5  (weights 70)" in output
     assert "unique subdomains in 60 s (limit 50)" in output
 
 
@@ -83,11 +83,11 @@ def test_pcap_writes_alerts_and_report(generated: Generated, tmp_path: Path,
     alerts, report = tmp_path / "out" / "alerts.jsonl", tmp_path / "out" / "report.csv"
     assert main(["pcap", str(folder / "mixed.pcap"), "--alerts", str(alerts),
                  "--report", str(report)]) == 0
-    assert len(alerts.read_text(encoding="utf-8").splitlines()) == 3
+    assert len(alerts.read_text(encoding="utf-8").splitlines()) == 6  # tunnel and DGA, 3 windows
     assert report.read_text(encoding="utf-8").startswith("host,max_score,level")
     output = capsys.readouterr().out
     assert "Ranking (highest score first):" in output
-    assert "Alerts written: 3" in output
+    assert "Alerts written: 6" in output
     assert "rules-only mode, scores cannot exceed 60" in caplog.text
 
 
@@ -95,7 +95,7 @@ def test_pcap_verbose_shows_the_score(generated: Generated,
                                       capsys: pytest.CaptureFixture[str]) -> None:
     folder, _ = generated
     assert main(["pcap", str(folder / "tunnel.pcap"), "--verbose"]) == 0
-    assert "(weights 60) -> score 60, suspect" in capsys.readouterr().out
+    assert "(weights 70) -> score 60, suspect" in capsys.readouterr().out
 
 
 def test_pcap_with_a_folder_as_alerts_path_is_one_clear_message(

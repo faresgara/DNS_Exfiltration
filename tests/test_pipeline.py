@@ -43,7 +43,7 @@ def test_mixed_capture_ranks_the_tunnel_first(generated: Generated, tmp_path: Pa
     assert (tunnel.max_score, tunnel.level) == (60, "suspect")
     assert tunnel.parent_domain == "tunnel.test"
     assert tunnel.alerts == 3  # one per full window
-    # Rules alone give the DGA 30 points (R6 + R7): below "suspect" until the model is added.
+    # Rules alone give the DGA 30 points (R6 + R7): below "suspect" with these starting weights.
     assert (dga.max_score, dga.level, dga.parent_domain) == (30, "normal", None)
     assert (normal.max_score, normal.alerts) == (0, 0)
 

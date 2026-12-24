@@ -221,10 +221,20 @@ def test_ctrl_c_stops_cleanly_and_writes_the_files(
     output = capsys.readouterr().out
     assert "Interface:      fake0" in output
     assert f"Packets read:   {len(packets)}" in output  # nothing received is lost
-    assert output.count("ALERT ") == 3
-    assert len(alerts.read_text(encoding="utf-8").splitlines()) == 3
+    assert output.count("ALERT ") == 6  # tunnel and DGA, 3 windows each
+    assert len(alerts.read_text(encoding="utf-8").splitlines()) == 6
     assert report.read_text(encoding="utf-8").startswith("host,max_score,level")
     assert signal.getsignal(signal.SIGINT) is handler  # Ctrl+C behaves normally again
+
+
+def test_live_command_uses_the_model(
+        generated: Generated, capsys: pytest.CaptureFixture[str],
+        fake_card: Callable[[SuperSocket], None]) -> None:
+    packets = recent(mixed_packets(generated))
+    fake_card(FakeSocket(packets, when_silent=lambda: signal.raise_signal(signal.SIGINT)))
+    assert main(["live", "--interface", "fake0", "--model", "models/classifier.joblib"]) == 0
+    output = capsys.readouterr().out
+    assert output.count(", critical") == output.count("ALERT ") == 6
 
 
 def test_duration_stops_the_capture(fake_card: Callable[[SuperSocket], None],

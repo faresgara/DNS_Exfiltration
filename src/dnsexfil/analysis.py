@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from scapy.packet import Packet
 
@@ -19,6 +20,9 @@ from dnsexfil.pipeline import Pipeline, WindowCallback
 from dnsexfil.records import Config, DecodeStats, Verdict, WindowResult
 from dnsexfil.report import MachineSummary
 from dnsexfil.scoring import is_alert
+
+if TYPE_CHECKING:
+    from dnsexfil.classifier import DomainClassifier
 
 RULES_ONLY_WARNING = "No classifier model loaded: rules-only mode, scores cannot exceed {cap}."
 MAX_CAPTURE_BYTES = 200 * 1024 * 1024  # same limit as the upload widget of the interface
@@ -56,13 +60,15 @@ def machine_scores(verdicts: Iterable[Verdict]) -> dict[str, int]:
 def analyse_packets(packets: Iterable[Packet | None], config: Config,
                     alert_writer: AlertWriter | None = None,
                     on_window: WindowCallback | None = None,
-                    clock: Callable[[], float] = time.time) -> AnalysisResult:
+                    clock: Callable[[], float] = time.time,
+                    model: "DomainClassifier | None" = None) -> AnalysisResult:
     """Decode the packets, analyse them window by window and return all the results.
 
     ``alert_writer`` also writes each alert to a file as soon as its window closes;
     ``on_window`` is called after each window (the CLI uses it for ``--verbose``).
     ``clock`` is read only when the source yields None, which a PCAP file never does: the
     result of a PCAP does not depend on today's date. Tests pass a fake clock.
+    Without a ``model``, the analysis uses the rules only.
     """
     stats = DecodeStats()
     alerts: list[Verdict] = []
@@ -75,7 +81,7 @@ def analyse_packets(packets: Iterable[Packet | None], config: Config,
         if on_window is not None:
             on_window(window, verdicts)
 
-    pipeline = Pipeline(config, alert_writer, collect)
+    pipeline = Pipeline(config, alert_writer, collect, model)
     for event in decode_stream(packets, stats):
         if event is None:
             pipeline.check_clock(clock())
@@ -86,7 +92,8 @@ def analyse_packets(packets: Iterable[Packet | None], config: Config,
                           windows=pipeline.windows, late_events=pipeline.late_events)
 
 
-def analyse_capture_bytes(content: bytes, config: Config, name: str) -> AnalysisResult:
+def analyse_capture_bytes(content: bytes, config: Config, name: str,
+                          model: "DomainClassifier | None" = None) -> AnalysisResult:
     """Analyse a capture received as bytes, for example a file uploaded in the interface.
 
     Scapy reads files, so the bytes go to a private temporary folder that is deleted
@@ -110,6 +117,6 @@ def analyse_capture_bytes(content: bytes, config: Config, name: str) -> Analysis
             # The temporary path means nothing to the user: name their own file instead.
             raise CaptureError(str(error).replace(str(path), name)) from error
         try:
-            return analyse_packets(packets, config)
+            return analyse_packets(packets, config, model=model)
         finally:
             packets.close()  # closes the file before the folder is deleted

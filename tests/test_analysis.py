@@ -11,7 +11,7 @@ from dnsexfil.analysis import analyse_capture_bytes, analyse_packets, machine_sc
 from dnsexfil.capture import CaptureError, read_pcap
 from dnsexfil.config import (DEFAULT_CONFIG_PATH, MAX_CONFIG_BYTES, ConfigError,
                              config_from_bytes, load_config)
-from dnsexfil.records import Config
+from dnsexfil.records import Config, ModelResult
 from dnsexfil.report import report_csv_text, write_report
 from dnsexfil.scoring import make_verdict
 from lab.generate_pcaps import DGA_HOST, NORMAL_HOST, TUNNEL_HOST, CaptureSummary
@@ -85,9 +85,9 @@ def test_window_callback_is_still_called(generated: Generated) -> None:
 def test_machine_scores_keeps_the_highest_score() -> None:
     score = STARTING.score
     verdicts = [
-        make_verdict(0, 60, "10.0.0.1", "a.test", [], 0.0, 0, score),    # 0
-        make_verdict(0, 60, "10.0.0.1", None, [], 1.0, 20, score),       # 40
-        make_verdict(0, 60, "10.0.0.2", "b.test", [], 0.5, 20, score),   # 20
+        make_verdict(0, 60, "10.0.0.1", "a.test", [], None, score),  # 0
+        make_verdict(0, 60, "10.0.0.1", None, [], ModelResult(1.0, 20, "x"), score),  # 40
+        make_verdict(0, 60, "10.0.0.2", "b.test", [], ModelResult(0.5, 20, "x"), score),  # 20
     ]
     assert machine_scores(verdicts) == {"10.0.0.1": 40, "10.0.0.2": 20}
     assert machine_scores([]) == {}

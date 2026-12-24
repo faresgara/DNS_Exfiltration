@@ -23,15 +23,19 @@ pip install -e .
 ## Ligne de commande
 
 ```powershell
-python -m dnsexfil pcap tests/fixtures/mixed.pcap --alerts output/alerts.jsonl --report output/report.csv
+python -m dnsexfil pcap tests/fixtures/mixed.pcap --model models/classifier.joblib --alerts output/alerts.jsonl --report output/report.csv
 ```
+
+`--model` ajoute le modèle de classification aux règles. Sans cette option, l'outil utilise les
+règles seules et le score ne dépasse pas 60 (« suspect ») : le niveau « critique » (70) exige que
+les règles et le modèle soient d'accord.
 
 Capture en direct (terminal administrateur et Npcap sous Windows, `sudo` sous Linux). `Ctrl+C`
 arrête la capture et écrit quand même le rapport. À utiliser uniquement sur un réseau autorisé.
 
 ```powershell
 python -m dnsexfil live --list-interfaces
-python -m dnsexfil live --interface "Wi-Fi" --duration 90 --verbose
+python -m dnsexfil live --interface "Wi-Fi" --duration 90 --model models/classifier.joblib
 ```
 
 ## Interface graphique
@@ -60,8 +64,8 @@ tunnel DNS (`192.168.56.11`, domaine `tunnel.test`) et une machine DGA (`192.168
 statistiques d'utilisation de Streamlit sont désactivées et rien n'est envoyé sur le réseau
 (voir `.streamlit/config.toml`). Le fichier analysé reste sur la machine.
 
-**Limite actuelle :** le modèle de classification n'est pas encore relié au score. L'outil
-fonctionne donc avec les règles seules et le score ne dépasse pas 60 (« suspect »).
+**Modèle :** l'option « Use the classifier », active par défaut, utilise
+`models/classifier.joblib`. Désactivez-la pour comparer avec les règles seules.
 
 ## Modèle de classification
 

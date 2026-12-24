@@ -11,7 +11,7 @@ model must agree, like a vault that needs two keys.
 import math
 from collections.abc import Sequence
 
-from dnsexfil.records import RuleResult, ScoreConfig, Verdict
+from dnsexfil.records import ModelResult, RuleResult, ScoreConfig, Verdict
 
 NORMAL = "normal"
 SUSPECT = "suspect"
@@ -60,11 +60,18 @@ def is_alert(verdict: Verdict) -> bool:
 
 def make_verdict(window_start: float, window_end: float, machine: str,
                  parent_domain: str | None, results: Sequence[RuleResult],
-                 malicious_share: float, distinct_names: int,
-                 settings: ScoreConfig) -> Verdict:
-    """Score one candidate (a group, or a machine when ``parent_domain`` is None)."""
+                 model: ModelResult | None, settings: ScoreConfig) -> Verdict:
+    """Score one candidate (a group, or a machine when ``parent_domain`` is None).
+
+    ``model`` is None in rules-only mode: the classifier then gives no point.
+    """
     points_from_rules = rule_points(results, settings.rule_points_cap)
-    points_from_model = model_points(malicious_share, distinct_names, settings)
+    points_from_model = 0.0
+    reasons = [result.reason for result in results]
+    if model is not None:
+        points_from_model = model_points(model.malicious_share, model.distinct_names, settings)
+        if model.reason is not None:
+            reasons.append(model.reason)
     score = total_score(points_from_rules, points_from_model)
     return Verdict(
         window_start=window_start,
@@ -76,5 +83,5 @@ def make_verdict(window_start: float, window_end: float, machine: str,
         model_points=points_from_model,
         score=score,
         level=level(score, settings),
-        reasons=tuple(result.reason for result in results),
+        reasons=tuple(reasons),
     )

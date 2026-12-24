@@ -1,9 +1,9 @@
 """Command-line interface with three sub-commands: live, pcap and train.
 
-``pcap`` and ``live`` run the same analysis without the classifier (rules-only mode): windows,
-rules, score, JSON alerts and CSV report, then totals and the ranking of the machines. Only the
-packet source differs. With ``--verbose`` they also print the indicators and verdicts of every
-window. ``train`` trains the domain name classifier, which the score does not use yet (Phase 9).
+``pcap`` and ``live`` run the same analysis: windows, rules, score, JSON alerts and CSV report,
+then totals and the ranking of the machines. Only the packet source differs. ``--model`` adds the
+classifier; without it, the rules work alone. With ``--verbose`` they also print the indicators
+and verdicts of every window. ``train`` trains the domain name classifier.
 The analysis itself is in analysis.py, shared with the graphical interface.
 """
 
@@ -35,7 +35,7 @@ from dnsexfil.report import MachineSummary, write_report
 from dnsexfil.scoring import is_alert
 
 if TYPE_CHECKING:
-    from dnsexfil.classifier import Metrics
+    from dnsexfil.classifier import DomainClassifier, Metrics
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +56,9 @@ def _positive_seconds(text: str) -> int:
 
 def _add_analysis_options(parser: argparse.ArgumentParser) -> None:
     """The options shared by pcap and live."""
+    parser.add_argument("--model", type=Path, metavar="PATH",
+                        help="classifier trained by the train command (.joblib); only use a "
+                             "file you trust. Without it: rules-only mode")
     parser.add_argument("--alerts", metavar="PATH", help="write JSON Lines alerts to this file")
     parser.add_argument("--report", metavar="PATH", help="write the CSV report to this file")
     parser.add_argument("--verbose", action="store_true",
@@ -193,17 +196,23 @@ def _where(parent_domain: str | None) -> str:
 
 
 def format_verdicts(verdicts: list[Verdict]) -> str:
-    """The triggered rules of a window, with their reasons and the resulting score."""
+    """The triggered rules of a window, with their reasons and the resulting score.
+
+    A candidate without rules is shown only if the classifier alone raised an alert: a DGA
+    machine has many domains with a single strange name each.
+    """
     lines = ["Triggered rules:"]
-    hits = [verdict for verdict in verdicts if verdict.rules]
+    hits = [verdict for verdict in verdicts if verdict.rules or is_alert(verdict)]
     if not hits:
         lines.append("  (none)")
     for verdict in hits:
-        ids = " ".join(result.rule_id for result in verdict.rules)
+        ids = " ".join(result.rule_id for result in verdict.rules) or "no rule"
         weights = sum(result.weight for result in verdict.rules)
+        model = f" + model {verdict.model_points:.1f}" if verdict.model_points else ""
         lines.append(f"  {verdict.machine:<16} {_where(verdict.parent_domain):<{DOMAIN_WIDTH}} "
-                     f"{ids}  (weights {weights}) -> score {verdict.score}, {verdict.level}")
+                     f"{ids}  (weights {weights}){model} -> score {verdict.score}, {verdict.level}")
         lines.extend(f"      {result.rule_id}  {result.reason}" for result in verdict.rules)
+        lines.extend(f"      AI  {reason}" for reason in verdict.reasons[len(verdict.rules):])
     return "\n".join(lines)
 
 
@@ -239,22 +248,35 @@ def _show_alerts(window: WindowResult, verdicts: list[Verdict]) -> None:
             print(format_alert_line(verdict), flush=True)
 
 
+def _load_classifier(path: Path) -> "DomainClassifier":
+    """Load the file given to --model."""
+    # Imported here: scikit-learn is slow to load, and rules-only mode does not need it.
+    from dnsexfil.classifier import ModelError, load_model
+
+    try:
+        return load_model(path)
+    except ModelError as error:
+        raise ConfigError(str(error)) from error
+
+
 def _analyse(args: argparse.Namespace, source: str,
              open_packets: Callable[[], Iterable[Packet | None]],
              on_window: WindowCallback | None) -> None:
     """Shared by pcap and live: analyse a packet source, write the files, print the summary.
 
-    ``open_packets`` is called once the configuration and output paths are known to be valid,
+    ``open_packets`` is called once the configuration, model and output paths are valid,
     so a live capture never starts for nothing.
     """
     config = load_config(args.config)
     alerts_path = prepare_output(args.alerts) if args.alerts else None
     report_path = prepare_output(args.report) if args.report else None
+    model = _load_classifier(args.model) if args.model else None
     packets = open_packets()
-    logger.warning(RULES_ONLY_WARNING.format(cap=config.score.rule_points_cap))
+    if model is None:
+        logger.warning(RULES_ONLY_WARNING.format(cap=config.score.rule_points_cap))
 
     with AlertWriter(alerts_path) if alerts_path else nullcontext() as writer:
-        result = analyse_packets(packets, config, writer, on_window)
+        result = analyse_packets(packets, config, writer, on_window, model=model)
     if report_path:
         write_report(report_path, result.rows)
 

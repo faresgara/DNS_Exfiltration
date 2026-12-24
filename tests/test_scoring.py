@@ -3,7 +3,7 @@
 import pytest
 
 from dnsexfil.config import parse_config
-from dnsexfil.records import RuleResult
+from dnsexfil.records import ModelResult, RuleResult
 from dnsexfil.scoring import (CRITICAL, NORMAL, SUSPECT, is_alert, level, make_verdict,
                               model_points, round_half_up, rule_points, total_score)
 from tests.test_config import VALID
@@ -73,7 +73,7 @@ def test_score_stays_between_0_and_100() -> None:
 def test_verdict_collects_points_and_reasons() -> None:
     verdict = make_verdict(0.0, 60.0, "192.168.56.11", "tunnel.test",
                            [rule(20, "R4", "reason R4"), rule(10, "R5", "reason R5")],
-                           malicious_share=0.0, distinct_names=100, settings=SETTINGS)
+                           ModelResult(0.0, 100, None), SETTINGS)
     assert (verdict.rule_points, verdict.model_points, verdict.score) == (30, 0.0, 30)
     assert verdict.level == NORMAL
     assert verdict.reasons == ("reason R4", "reason R5")
@@ -82,12 +82,13 @@ def test_verdict_collects_points_and_reasons() -> None:
 
 def test_machine_level_verdict_has_no_parent_domain() -> None:
     verdict = make_verdict(0.0, 60.0, "192.168.56.12", None, [rule(20), rule(10)],
-                           malicious_share=1.0, distinct_names=20, settings=SETTINGS)
+                           ModelResult(1.0, 20, "model"), SETTINGS)
     assert verdict.parent_domain is None
     assert (verdict.score, verdict.level) == (70, CRITICAL)
+    assert verdict.reasons == ("a reason", "a reason", "model")  # the classifier comes last
 
 
 @pytest.mark.parametrize("points, expected", [(39, False), (40, True), (70, True)])
 def test_alerts_start_at_suspect(points: int, expected: bool) -> None:
-    verdict = make_verdict(0.0, 60.0, "10.0.0.1", "x.test", [rule(points)], 0.0, 0, SETTINGS)
+    verdict = make_verdict(0.0, 60.0, "10.0.0.1", "x.test", [rule(points)], None, SETTINGS)
     assert is_alert(verdict) is expected

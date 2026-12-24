@@ -25,6 +25,7 @@ from dnsexfil.alerts import alerts_jsonl_text
 from dnsexfil.analysis import (MAX_CAPTURE_BYTES, RULES_ONLY_WARNING, AnalysisResult,
                                analyse_capture_bytes)
 from dnsexfil.capture import CaptureError
+from dnsexfil.classifier import DomainClassifier, ModelError, load_model
 from dnsexfil.config import DEFAULT_CONFIG_PATH, ConfigError, config_from_bytes, load_config
 from dnsexfil.records import Config, Verdict
 from dnsexfil.report import MachineSummary, report_csv_text
@@ -33,6 +34,8 @@ from dnsexfil.scoring import CRITICAL, NORMAL, SUSPECT
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RULES_PATH = PROJECT_ROOT / DEFAULT_CONFIG_PATH
+# Fixed path, no upload: loading an unknown .joblib file can execute code.
+MODEL_PATH = PROJECT_ROOT / "models" / "classifier.joblib"
 CAPTURE_TYPES = ["pcap", "pcapng", "cap"]
 RULE_FILE_TYPES = ["yaml", "yml"]
 DEFAULT_RULES = "Default rules"
@@ -161,6 +164,18 @@ def load_rules(mode: str, upload: UploadedFile | None) -> Config:
     return config_from_bytes(upload.getvalue(), upload.name)
 
 
+@st.cache_resource(show_spinner=False)
+def cached_model(path: Path, modified: float) -> DomainClassifier:
+    """The model, loaded once. ``modified`` makes a newly trained model replace the old one."""
+    return load_model(path)
+
+
+def load_project_model() -> DomainClassifier:
+    """The model of the project. Raises ModelError when it cannot be used."""
+    modified = MODEL_PATH.stat().st_mtime if MODEL_PATH.is_file() else 0.0
+    return cached_model(MODEL_PATH, modified)
+
+
 def show_sidebar() -> None:
     """The upload form. Clicking "Analyse" stores the result in the session."""
     with st.sidebar:
@@ -176,6 +191,9 @@ def show_sidebar() -> None:
         if mode == CUSTOM_RULES:
             rules_upload = st.file_uploader("Rules file (YAML)", type=RULE_FILE_TYPES,
                                             key="rules_file")
+        use_model = st.toggle("Use the classifier", value=True, key="use_model",
+                              help="Off: threshold rules only. The model is "
+                                   "models/classifier.joblib, trained by this project.")
         clicked = st.button("Analyse", type="primary", icon=":material/search:",
                             width="stretch", disabled=capture is None, key="analyse")
         st.divider()
@@ -183,17 +201,22 @@ def show_sidebar() -> None:
                    "nothing on the network. It is only reachable from this computer.")
 
     if clicked and capture is not None:
-        run_analysis(capture, mode, rules_upload)
+        run_analysis(capture, mode, rules_upload, use_model)
 
 
-def run_analysis(capture: UploadedFile, mode: str, rules_upload: UploadedFile | None) -> None:
+def run_analysis(capture: UploadedFile, mode: str, rules_upload: UploadedFile | None,
+                 use_model: bool) -> None:
     """Analyse the uploaded capture; keep the result, or the error message, in the session."""
     st.session_state.pop("analysis", None)
     st.session_state.pop("error", None)
     try:
         config = load_rules(mode, rules_upload)
         with st.spinner("Analysing the capture..."):
-            result = analyse_capture_bytes(capture.getvalue(), config, capture.name)
+            model = load_project_model() if use_model else None
+            result = analyse_capture_bytes(capture.getvalue(), config, capture.name, model)
+    except ModelError as error:
+        st.session_state["error"] = f"{error}\nTurn off the classifier to use the rules only."
+        return
     except (ConfigError, CaptureError) as error:
         st.session_state["error"] = str(error)
         return
@@ -202,6 +225,7 @@ def run_analysis(capture: UploadedFile, mode: str, rules_upload: UploadedFile | 
         "config": config,
         "file": capture.name,
         "rules": "config/rules.yaml" if mode == DEFAULT_RULES else rules_upload.name,
+        "with_model": use_model,
     }
 
 
@@ -214,8 +238,8 @@ def show_welcome() -> None:
                    f"{MAX_CAPTURE_BYTES // (1024 * 1024)} MB.")
     with second, st.container(border=True):
         st.markdown("**2. Analyse**")
-        st.caption("DNS traffic is cut into time windows. Threshold rules give every machine "
-                   "a risk score from 0 to 100.")
+        st.caption("DNS traffic is cut into time windows. Threshold rules and a classifier "
+                   "give every machine a risk score from 0 to 100.")
     with third, st.container(border=True):
         st.markdown("**3. Read and download**")
         st.caption("Ranking of the machines, alerts with their reasons, scores over time, "
@@ -301,9 +325,11 @@ def show_alerts(result: AnalysisResult) -> None:
         "Weight": item.weight,
         "Reason": item.reason,
     } for item in alert.rules]), hide_index=True, key="alert_rules")
+    for reason in alert.reasons[len(alert.rules):]:
+        st.text(f"Classifier: {reason}")
     weights = sum(item.weight for item in alert.rules)
     st.text(f"Rule points: {alert.rule_points} (sum of weights {weights}, capped)   +   "
-            f"model points: {alert.model_points:g}   =   score {alert.score} ({alert.level})")
+            f"model points: {alert.model_points:.1f}   =   score {alert.score} ({alert.level})")
 
 
 def show_chart(result: AnalysisResult, config: Config) -> None:
@@ -346,7 +372,8 @@ def show_chart(result: AnalysisResult, config: Config) -> None:
         st.caption(f"The {MAX_CHART_HOSTS} machines with the highest scores are shown.")
 
 
-def show_details(result: AnalysisResult, config: Config, file: str, rules: str) -> None:
+def show_details(result: AnalysisResult, config: Config, file: str, rules: str,
+                 with_model: bool) -> None:
     """How the file was read, and the settings that were used."""
     stats = result.stats
     left, right = st.columns(2)
@@ -365,6 +392,7 @@ def show_details(result: AnalysisResult, config: Config, file: str, rules: str) 
         st.markdown("**Score settings**")
         st.dataframe(pd.DataFrame([
             ("Rules file", rules),
+            ("Classifier", "models/classifier.joblib" if with_model else "not used"),
             ("Time window", f"{config.window_seconds:g} s"),
             ("Minimum samples (R1, R2, R5, R6)", config.min_samples),
             ("Maximum rule points", config.score.rule_points_cap),
@@ -377,11 +405,13 @@ def show_details(result: AnalysisResult, config: Config, file: str, rules: str) 
     st.dataframe(rules_table(config), hide_index=True, key="rules")
 
 
-def show_results(result: AnalysisResult, config: Config, file: str, rules: str) -> None:
+def show_results(result: AnalysisResult, config: Config, file: str, rules: str,
+                 with_model: bool) -> None:
     """Everything about one analysed capture."""
-    st.warning(RULES_ONLY_WARNING.format(cap=config.score.rule_points_cap)
-               + " To reach critical, rules and classifier must agree.",
-               icon=":material/info:")
+    if not with_model:
+        st.warning(RULES_ONLY_WARNING.format(cap=config.score.rule_points_cap)
+                   + " To reach critical, rules and classifier must agree.",
+                   icon=":material/info:")
     st.text(f"File: {file}    Rules: {rules}")
     show_summary(result, config)
     show_downloads(result)
@@ -394,7 +424,7 @@ def show_results(result: AnalysisResult, config: Config, file: str, rules: str) 
     with chart:
         show_chart(result, config)
     with details:
-        show_details(result, config, file, rules)
+        show_details(result, config, file, rules, with_model)
 
 
 def main() -> None:

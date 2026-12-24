@@ -86,5 +86,9 @@ python -m dnsexfil train --data data/processed/train.csv --output models/classif
 | dga | [chrmor/DGA_domains_dataset](https://github.com/chrmor/DGA_domains_dataset), Cucchiarelli et al. (2021), <https://doi.org/10.1016/j.eswa.2020.114551> | `data/raw/dga/dga_domains_full.csv` |
 | tunnel | [GraphTunnel](https://github.com/ggyggy666/DNS-Tunnel-Datasets) et noms synthétiques | `data/raw/graphtunnel/*.pcap` |
 
+Le notebook [`notebooks/comparison.ipynb`](notebooks/comparison.ipynb) compare ce modèle avec de
+simples seuils sur le même jeu de test. Ses résultats se lisent directement sur GitHub ; il faut
+les données ci-dessus pour le relancer.
+
 **Attention :** ne chargez que des fichiers `.joblib` produits par ce projet. Charger un fichier
 inconnu peut exécuter du code.

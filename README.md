@@ -38,6 +38,24 @@ python -m dnsexfil live --list-interfaces
 python -m dnsexfil live --interface "Wi-Fi" --duration 90 --model models/classifier.joblib
 ```
 
+## Fichiers abîmés et performances
+
+L'outil signale les résultats auxquels il ne faut pas se fier : fichier coupé ou abîmé (seul le
+début est analysé), capture sans DNS, paquets qui ne sont pas dans l'ordre du temps. Dans ce
+dernier cas, triez d'abord le fichier avec l'outil de Wireshark :
+`reordercap entree.pcap sortie.pcap`.
+
+`python lab/benchmark.py` mesure la vitesse de la commande complète, avec le modèle, sur deux
+captures de 100 000 requêtes et 100 000 réponses. Valeur la plus lente de deux mesures (Windows 11,
+processeur Intel) :
+
+| Capture | Durée | Objectif |
+|---|---|---|
+| Mélange : 20 machines normales, un tunnel, un DGA | 46,1 s | < 60 s, atteint |
+| Cas le plus difficile : uniquement des noms de tunnel très longs, tous différents | 73,4 s | < 60 s, **non atteint** |
+
+La prédiction prend moins de 0,5 ms par nom (objectif : 1 ms).
+
 ## Interface graphique
 
 Une page locale permet d'analyser un fichier de capture depuis le navigateur. Lancez-la **depuis

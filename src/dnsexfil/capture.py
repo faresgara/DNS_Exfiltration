@@ -5,11 +5,13 @@ This module only reads packets. It never sends any.
 
 import logging
 import queue
+import struct
 import sys
 import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import BinaryIO
 
 from scapy.config import conf
 from scapy.error import Scapy_Exception
@@ -28,10 +30,23 @@ import scapy.layers.l2  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
+# Scapy reports a damaged file with "Pcap: packet has been truncated", or not at all. The user
+# gets a clearer message instead (see CaptureFile.damaged_after).
+logging.getLogger("scapy.runtime").setLevel(logging.ERROR)
+
 DNS_FILTER = "port 53"  # UDP and TCP, both directions
 POLL_SECONDS = 0.5  # how often the clock is checked when no packet arrives
 QUEUE_SIZE = 100_000  # limits the memory used if packets arrive faster than the analysis
 START_TIMEOUT_SECONDS = 5.0
+
+# First 4 bytes of a PCAP file -> byte order. Two variants: times in micro- or nanoseconds.
+PCAP_MAGIC = {b"\xd4\xc3\xb2\xa1": "<", b"\x4d\x3c\xb2\xa1": "<",
+              b"\xa1\xb2\xc3\xd4": ">", b"\xa1\xb2\x3c\x4d": ">"}
+PCAP_HEADER_SIZE = 24
+PCAPNG_MAGIC = b"\x0a\x0d\x0d\x0a"  # also the type of the block that opens a PCAPNG section
+PCAPNG_ORDER = {b"\x4d\x3c\x2b\x1a": "<", b"\x1a\x2b\x3c\x4d": ">"}
+PCAPNG_PACKET_BLOCKS = (2, 3, 6)
+PCAPNG_MIN_BLOCK = 12  # type, length, and the length repeated at the end
 
 
 class CaptureError(Exception):
@@ -41,7 +56,26 @@ class CaptureError(Exception):
 # --- PCAP files ---------------------------------------------------------------------------
 
 
-def read_pcap(path: Path) -> Iterator[Packet]:
+class CaptureFile(Iterator[Packet]):
+    """The packets of a file, one at a time. The file is closed after the last one."""
+
+    def __init__(self, reader: PcapReader, damaged_after: int | None) -> None:
+        self.damaged_after = damaged_after  # complete packets before the damage, None if intact
+        self._reader = reader
+
+    def __next__(self) -> Packet:
+        try:
+            return next(self._reader)
+        except StopIteration:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Close the file, for a caller that stops before the end."""
+        self._reader.close()
+
+
+def read_pcap(path: Path) -> CaptureFile:
     """Open a PCAP or PCAPNG file and return an iterator over its packets.
 
     The file is read as a stream, one packet at a time, so its size does not matter.
@@ -56,6 +90,8 @@ def read_pcap(path: Path) -> Iterator[Packet]:
         file = path.open("rb")
     except OSError as error:
         raise CaptureError(f"Cannot open {path}: {error.strerror}") from error
+    damaged_after = find_damage(file)
+    file.seek(0)
     try:
         reader = PcapReader(file)
     except (Scapy_Exception, EOFError, OSError) as error:
@@ -63,13 +99,60 @@ def read_pcap(path: Path) -> Iterator[Packet]:
         # file cannot be deleted (the interface deletes its temporary copy of each upload).
         file.close()
         raise CaptureError(f"Not a valid PCAP or PCAPNG file: {path}") from error
-    return _packets(reader)
+    return CaptureFile(reader, damaged_after)
 
 
-def _packets(reader: PcapReader) -> Iterator[Packet]:
-    """Yield the reader's packets and close the file when done, even if the caller stops."""
-    with reader:
-        yield from reader
+def find_damage(file: BinaryIO) -> int | None:
+    """Number of complete packets before the damage, or None if the file is intact.
+
+    A capture is a chain: each packet announces its size, which tells where the next one
+    starts. The chain is followed without reading the packets. It must end exactly at the end
+    of the file; otherwise, the file is cut or a size was corrupted.
+    """
+    size = file.seek(0, 2)
+    file.seek(0)
+    magic = file.read(4)
+    if magic in PCAP_MAGIC:
+        return _find_pcap_damage(file, size, PCAP_MAGIC[magic])
+    if magic == PCAPNG_MAGIC:
+        return _find_pcapng_damage(file)
+    return None  # not a format we know: PcapReader decides
+
+
+def _find_pcap_damage(file: BinaryIO, size: int, order: str) -> int | None:
+    record = struct.Struct(order + "IIII")  # seconds, microseconds, size in the file, real size
+    position, packets = PCAP_HEADER_SIZE, 0
+    while position < size:
+        file.seek(position)
+        header = file.read(record.size)
+        if len(header) < record.size:
+            return packets
+        position += record.size + record.unpack(header)[2]
+        if position > size:
+            return packets
+        packets += 1
+    return None
+
+
+def _find_pcapng_damage(file: BinaryIO) -> int | None:
+    order, position, packets = "<", 0, 0
+    while True:
+        file.seek(position)
+        header = file.read(PCAPNG_MIN_BLOCK)
+        if not header:
+            return None
+        if len(header) < PCAPNG_MIN_BLOCK:
+            return packets
+        if header[:4] == PCAPNG_MAGIC:  # a new section, which may change the byte order
+            order = PCAPNG_ORDER.get(header[8:], order)
+        kind, length = struct.unpack(order + "II", header[:8])
+        if length < PCAPNG_MIN_BLOCK or length % 4:
+            return packets
+        file.seek(position + length - 4)
+        if file.read(4) != header[4:8]:  # the length is written again at the end of the block
+            return packets
+        packets += kind in PCAPNG_PACKET_BLOCKS
+        position += length
 
 
 # --- Live capture -------------------------------------------------------------------------

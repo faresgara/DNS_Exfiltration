@@ -23,7 +23,7 @@ from streamlit.runtime.uploaded_file_manager import UploadedFile
 
 from dnsexfil.alerts import alerts_jsonl_text
 from dnsexfil.analysis import (MAX_CAPTURE_BYTES, RULES_ONLY_WARNING, AnalysisResult,
-                               analyse_capture_bytes)
+                               analyse_capture_bytes, describe_problems)
 from dnsexfil.capture import CaptureError
 from dnsexfil.classifier import DomainClassifier, ModelError, load_model
 from dnsexfil.config import DEFAULT_CONFIG_PATH, ConfigError, config_from_bytes, load_config
@@ -412,6 +412,8 @@ def show_results(result: AnalysisResult, config: Config, file: str, rules: str,
         st.warning(RULES_ONLY_WARNING.format(cap=config.score.rule_points_cap)
                    + " To reach critical, rules and classifier must agree.",
                    icon=":material/info:")
+    for problem in describe_problems(result):
+        st.warning(problem, icon=":material/warning:")
     st.text(f"File: {file}    Rules: {rules}")
     show_summary(result, config)
     show_downloads(result)

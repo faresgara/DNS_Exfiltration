@@ -25,6 +25,9 @@ if TYPE_CHECKING:
     from dnsexfil.classifier import DomainClassifier
 
 RULES_ONLY_WARNING = "No classifier model loaded: rules-only mode, scores cannot exceed {cap}."
+# A few messages just around a window change are normal; above this share, results are not
+# reliable any more.
+LATE_SHARE_WARNING = 0.01
 MAX_CAPTURE_BYTES = 200 * 1024 * 1024  # same limit as the upload widget of the interface
 
 
@@ -47,6 +50,7 @@ class AnalysisResult:
     timeline: list[TimelinePoint] = field(default_factory=list)
     windows: int = 0
     late_events: int = 0
+    damaged_after: int | None = None  # complete packets before the damage of a file
 
 
 def machine_scores(verdicts: Iterable[Verdict]) -> dict[str, int]:
@@ -89,7 +93,34 @@ def analyse_packets(packets: Iterable[Packet | None], config: Config,
             pipeline.process(event)
     rows = pipeline.finish()
     return AnalysisResult(stats=stats, rows=rows, alerts=alerts, timeline=timeline,
-                          windows=pipeline.windows, late_events=pipeline.late_events)
+                          windows=pipeline.windows, late_events=pipeline.late_events,
+                          damaged_after=getattr(packets, "damaged_after", None))
+
+
+def describe_problems(result: AnalysisResult) -> list[str]:
+    """What the user must know before trusting the result, as readable sentences.
+
+    None of these stops the analysis, but silence would look like "nothing suspicious".
+    """
+    stats, problems = result.stats, []
+    if result.damaged_after is not None:
+        problems.append(f"The file is damaged or cut after packet {result.damaged_after}: "
+                        "the results only cover the traffic before that.")
+    messages = stats.queries + stats.responses
+    if stats.packets == 0:
+        problems.append("No packet to analyse.")
+    elif messages == 0 and stats.skipped:
+        problems.append(f"No readable DNS message: all {stats.skipped} are malformed or "
+                        "incomplete.")
+    elif messages == 0:
+        problems.append(f"No DNS traffic found: none of the {stats.packets} packets uses "
+                        "port 53. Encrypted DNS (DoH, DoT) cannot be analysed.")
+    elif result.late_events / messages >= LATE_SHARE_WARNING:
+        problems.append(f"{result.late_events / messages:.0%} of the DNS messages were skipped "
+                        "because the packets are not in time order: the results are not "
+                        "reliable. Sort the file first with Wireshark's tool: "
+                        "reordercap input.pcap sorted.pcap")
+    return problems
 
 
 def analyse_capture_bytes(content: bytes, config: Config, name: str,

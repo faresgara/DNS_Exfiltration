@@ -1,20 +1,23 @@
 """Turn captured packets into DnsEvent objects.
 
-Scapy finds the IP and UDP/TCP layers; dnspython parses the DNS message itself. Only the
-header and the question are read: a broken answer section must not hide the query name.
+Scapy finds the IP and UDP/TCP layers; dnspython parses the names. Only the header and the
+question of a DNS message are read: a broken answer section must not hide the query name, and
+building the whole message would double the decoding time.
 """
 
 import logging
+import struct
 from collections.abc import Iterable, Iterator
+from functools import lru_cache
 
 import dns.exception
 import dns.flags
-import dns.message
+import dns.name
 import dns.rcode
 import dns.rdatatype
 from scapy.layers.inet import IP, TCP, UDP
 from scapy.layers.inet6 import IPv6
-from scapy.packet import Packet
+from scapy.packet import NoPayload, Packet, Raw
 
 from dnsexfil.records import DecodeStats, DnsEvent
 
@@ -22,6 +25,13 @@ logger = logging.getLogger(__name__)
 
 DNS_PORT = 53
 TCP_LENGTH_PREFIX = 2  # DNS over TCP puts the message length in 2 bytes before each message
+DNS_HEADER = struct.Struct("!HHHHHH")  # id, flags, then the number of entries of 4 sections
+QUESTION_END = struct.Struct("!HH")  # type and class, after the name
+RCODE_MASK = 0x000F  # the response code is in the last 4 bits of the flags
+
+# The same few types and codes come back in every message.
+_type_name = lru_cache(maxsize=1024)(dns.rdatatype.to_text)
+_rcode_name = lru_cache(maxsize=16)(dns.rcode.to_text)
 
 
 def decode_stream(packets: Iterable[Packet | None],
@@ -44,28 +54,22 @@ def decode_packet(packet: Packet, stats: DecodeStats) -> list[DnsEvent]:
     A list, because one TCP segment can carry several DNS messages.
     """
     stats.packets += 1
-    if IP in packet:
-        ip_layer = packet[IP]
-    elif IPv6 in packet:
-        ip_layer = packet[IPv6]
-    else:
+    ip_layer, transport_layer = find_layers(packet)
+    if ip_layer is None or transport_layer is None or not _uses_dns_port(transport_layer):
         stats.ignored += 1
         return []
 
-    if UDP in packet and _uses_dns_port(packet[UDP]):
-        messages = [bytes(packet[UDP].payload)]
+    payload = _payload_bytes(transport_layer)
+    if type(transport_layer) is UDP:
+        messages = [payload]
         transport = "udp"
-    elif TCP in packet and _uses_dns_port(packet[TCP]):
-        payload = bytes(packet[TCP].payload)
+    else:
         if not payload:  # handshake or acknowledgement: no DNS message inside
             stats.ignored += 1
             return []
         messages, incomplete = split_tcp_messages(payload)
         stats.skipped += incomplete
         transport = "tcp"
-    else:
-        stats.ignored += 1
-        return []
 
     events = []
     for wire in messages:
@@ -79,6 +83,33 @@ def decode_packet(packet: Packet, stats: DecodeStats) -> list[DnsEvent]:
             stats.queries += 1
             events.append(event)
     return events
+
+
+def find_layers(packet: Packet) -> tuple[Packet | None, Packet | None]:
+    """The IP layer and the UDP or TCP layer of a packet, None for a missing one.
+
+    One walk through the layers, from the outside to the inside: asking Scapy for each kind of
+    layer ("UDP in packet") walks through them again every time. ``type(...) is`` is exact on
+    purpose: an ICMP error quotes the packet that failed in a subclass of UDP, and that copy
+    must not be counted as a query.
+    """
+    ip_layer = None
+    layer = packet
+    while type(layer) is not NoPayload:
+        if type(layer) in (IP, IPv6):
+            ip_layer = layer
+        elif type(layer) in (UDP, TCP):
+            return ip_layer, layer
+        layer = layer.payload
+    return ip_layer, None
+
+
+def _payload_bytes(layer: Packet) -> bytes:
+    """The bytes carried by a UDP or TCP layer."""
+    payload = layer.payload
+    if type(payload) is Raw and type(payload.payload) is NoPayload:
+        return payload.load  # the usual case: no need to rebuild the bytes
+    return bytes(payload)
 
 
 def _uses_dns_port(layer: Packet) -> bool:
@@ -111,26 +142,33 @@ def decode_message(wire: bytes, timestamp: float, src: str, dst: str,
                    transport: str) -> DnsEvent | None:
     """Decode one DNS message, or return None if it is malformed or has no question."""
     try:
-        message = dns.message.from_wire(wire, question_only=True)
-    except dns.exception.DNSException as error:
+        _, flags, question_count, _, _, _ = DNS_HEADER.unpack_from(wire)
+        questions = []
+        offset = DNS_HEADER.size
+        for _ in range(question_count):  # one in practice; all of them must be readable
+            name, name_size = dns.name.from_wire(wire, offset)
+            offset += name_size
+            questions.append((name, QUESTION_END.unpack_from(wire, offset)[0]))
+            offset += QUESTION_END.size
+    except (dns.exception.DNSException, struct.error) as error:
         logger.debug("Skipped malformed DNS message from %s: %s", src, error)
         return None
-    if not message.question:
+    if not questions:
         logger.debug("Skipped DNS message without a question from %s", src)
         return None
 
-    question = message.question[0]
+    question_name, question_type = questions[0]
     # Never use to_text(): it writes byte 189 as "\189", which would add false digits.
-    labels = tuple(label.decode("latin-1") for label in question.name.labels if label)
-    is_response = bool(message.flags & dns.flags.QR)
+    labels = tuple(label.decode("latin-1") for label in question_name.labels if label)
+    is_response = bool(flags & dns.flags.QR)
     return DnsEvent(
         timestamp=timestamp,
         machine=dst if is_response else src,
         is_response=is_response,
         name=".".join(labels),
         labels=labels,
-        qtype=dns.rdatatype.to_text(question.rdtype),
-        rcode=dns.rcode.to_text(message.rcode()) if is_response else None,
+        qtype=_type_name(question_type),
+        rcode=_rcode_name(flags & RCODE_MASK) if is_response else None,
         size=len(wire),
         transport=transport,
     )

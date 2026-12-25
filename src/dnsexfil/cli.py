@@ -25,7 +25,7 @@ from scapy.interfaces import NetworkInterface
 from scapy.packet import Packet
 
 from dnsexfil.alerts import AlertWriter, OutputError, open_output, prepare_output
-from dnsexfil.analysis import RULES_ONLY_WARNING, analyse_packets
+from dnsexfil.analysis import RULES_ONLY_WARNING, analyse_packets, describe_problems
 from dnsexfil.capture import (CaptureError, LiveCapture, find_interface, list_interfaces,
                               open_interface, read_pcap)
 from dnsexfil.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
@@ -41,6 +41,7 @@ logger = logging.getLogger(__name__)
 
 EXIT_OK = 0
 EXIT_ERROR = 1
+EXIT_INTERRUPTED = 130  # the usual code of a program stopped with Ctrl+C
 
 
 def _positive_seconds(text: str) -> int:
@@ -54,16 +55,25 @@ def _positive_seconds(text: str) -> int:
     return seconds
 
 
+def _path(text: str) -> Path:
+    """Validate a path given on the command line. An empty one often hides a script mistake."""
+    if not text.strip():
+        raise argparse.ArgumentTypeError("the path is empty")
+    return Path(text)
+
+
 def _add_analysis_options(parser: argparse.ArgumentParser) -> None:
     """The options shared by pcap and live."""
-    parser.add_argument("--model", type=Path, metavar="PATH",
+    parser.add_argument("--model", type=_path, metavar="PATH",
                         help="classifier trained by the train command (.joblib); only use a "
                              "file you trust. Without it: rules-only mode")
-    parser.add_argument("--alerts", metavar="PATH", help="write JSON Lines alerts to this file")
-    parser.add_argument("--report", metavar="PATH", help="write the CSV report to this file")
+    parser.add_argument("--alerts", type=_path, metavar="PATH",
+                        help="write JSON Lines alerts to this file")
+    parser.add_argument("--report", type=_path, metavar="PATH",
+                        help="write the CSV report to this file")
     parser.add_argument("--verbose", action="store_true",
                         help="print the indicators and verdicts of every time window")
-    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, metavar="PATH",
+    parser.add_argument("--config", type=_path, default=DEFAULT_CONFIG_PATH, metavar="PATH",
                         help=f"rules file (default: {DEFAULT_CONFIG_PATH.as_posix()})")
 
 
@@ -93,7 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="analyse DNS traffic from a PCAP file",
         description="Analyse DNS traffic from a PCAP file.",
     )
-    pcap.add_argument("file", metavar="FILE", help="PCAP file to analyse")
+    pcap.add_argument("file", type=_path, metavar="FILE", help="PCAP file to analyse")
     _add_analysis_options(pcap)
 
     train = subparsers.add_parser(
@@ -101,10 +111,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="train the domain name classifier",
         description="Train the domain name classifier.",
     )
-    train.add_argument("--data", required=True, metavar="PATH", help="training CSV file")
-    train.add_argument("--output", required=True, metavar="PATH",
+    train.add_argument("--data", type=_path, required=True, metavar="PATH",
+                       help="training CSV file")
+    train.add_argument("--output", type=_path, required=True, metavar="PATH",
                        help="where to save the trained model (.joblib)")
-    train.add_argument("--validation", metavar="PATH",
+    train.add_argument("--validation", type=_path, metavar="PATH",
                        help="CSV file used to measure the model "
                             "(default: validation.csv next to the training file)")
 
@@ -259,6 +270,19 @@ def _load_classifier(path: Path) -> "DomainClassifier":
         raise ConfigError(str(error)) from error
 
 
+def _check_output_paths(args: argparse.Namespace) -> None:
+    """Refuse an output path that would replace a file used by the same command."""
+    used = {path.resolve(): name for name, path in (
+        ("the capture", getattr(args, "file", None)), ("the rules file", args.config),
+        ("the model", args.model)) if path is not None}
+    for option, path in (("--alerts", args.alerts), ("--report", args.report)):
+        if path is None:
+            continue
+        if path.resolve() in used:
+            raise OutputError(f"{option} would overwrite {used[path.resolve()]}: {path}")
+        used[path.resolve()] = "the alerts"
+
+
 def _analyse(args: argparse.Namespace, source: str,
              open_packets: Callable[[], Iterable[Packet | None]],
              on_window: WindowCallback | None) -> None:
@@ -267,6 +291,7 @@ def _analyse(args: argparse.Namespace, source: str,
     ``open_packets`` is called once the configuration, model and output paths are valid,
     so a live capture never starts for nothing.
     """
+    _check_output_paths(args)
     config = load_config(args.config)
     alerts_path = prepare_output(args.alerts) if args.alerts else None
     report_path = prepare_output(args.report) if args.report else None
@@ -289,11 +314,13 @@ def _analyse(args: argparse.Namespace, source: str,
         print(f"\nAlerts written: {len(result.alerts)} to {alerts_path}")
     if report_path:
         print(f"Report written: {report_path}")
+    for problem in describe_problems(result):
+        logger.warning(problem)
 
 
 def run_pcap(args: argparse.Namespace) -> int:
     """Analyse a PCAP file: windows, rules, score, alerts, report; then print a summary."""
-    _analyse(args, f"File:           {args.file}", lambda: read_pcap(Path(args.file)),
+    _analyse(args, f"File:           {args.file}", lambda: read_pcap(args.file),
              _show_window if args.verbose else None)
     return EXIT_OK
 
@@ -352,11 +379,11 @@ def run_train(args: argparse.Namespace) -> int:
     # Imported here: scikit-learn is slow to load, and pcap and live must start fast.
     from dnsexfil import classifier
 
-    data = Path(args.data)
-    validation = Path(args.validation) if args.validation else data.with_name("validation.csv")
+    data = args.data
+    validation = args.validation or data.with_name("validation.csv")
     try:
         # Also protects the dataset: "--output train.csv" by mistake would replace it.
-        if Path(args.output).suffix != ".joblib":
+        if args.output.suffix != ".joblib":
             raise classifier.ModelError(f"The model file must end with .joblib: {args.output}")
         output = prepare_output(args.output)
         names, labels = classifier.read_dataset(data)
@@ -390,9 +417,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
+    # A redirected output may not support every character of a file name: escape, do not crash.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     commands = {"pcap": run_pcap, "live": run_live, "train": run_train}
     try:
         return commands[args.command](args)
     except (ConfigError, OutputError, CaptureError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_ERROR
+    except OSError as error:  # for example, a full disk while writing the alerts
+        print(f"error: {error.strerror or error}", file=sys.stderr)
+        return EXIT_ERROR
+    except KeyboardInterrupt:
+        print("Interrupted: the analysis is not complete.", file=sys.stderr)
+        return EXIT_INTERRUPTED

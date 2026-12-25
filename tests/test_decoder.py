@@ -4,7 +4,7 @@ import struct
 from pathlib import Path
 
 import pytest
-from scapy.layers.inet import IP, TCP, UDP
+from scapy.layers.inet import ICMP, IP, TCP, UDP
 from scapy.layers.inet6 import IPv6
 from scapy.layers.l2 import Ether
 from scapy.packet import Packet, Raw
@@ -252,6 +252,25 @@ def test_udp_on_another_port_is_ignored() -> None:
     events, stats = decode_one(udp(EXAMPLE_QUERY, dport=5353))  # mDNS, not port 53
     assert events == []
     assert stats.ignored == 1
+
+
+def test_dns_quoted_in_an_icmp_error_is_not_a_query() -> None:
+    # "Port unreachable" carries a copy of the packet that failed: counting it would add a
+    # query that the machine never sent.
+    failed = IP(src=CLIENT, dst=RESOLVER) / UDP(sport=50000, dport=53) / Raw(load=EXAMPLE_QUERY)
+    packet = as_read_from_file(ether() / IP(src=RESOLVER, dst=CLIENT)
+                               / ICMP(type=3, code=3) / failed)
+    stats = DecodeStats()
+    assert decode_packet(packet, stats) == []
+    assert (stats.ignored, stats.queries) == (1, 0)
+
+
+@pytest.mark.parametrize("code, name", [(0, "NOERROR"), (3, "NXDOMAIN"), (5, "REFUSED"),
+                                        (9, "NOTAUTH"), (15, "15")])
+def test_response_codes(code: int, name: str) -> None:
+    wire = header(flags=0x8180 | code) + question(b"www", b"example", b"com")
+    [event] = decode_packet(udp(wire, sport=53, dport=50000), DecodeStats())
+    assert event.rcode == name
 
 
 def test_packet_without_ip_is_ignored() -> None:

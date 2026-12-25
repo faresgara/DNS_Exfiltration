@@ -145,6 +145,12 @@ def test_unusable_model_gives_a_clear_error(generated: Generated, tmp_path: Path
     assert not app.error
 
 
+def test_damaged_capture_shows_a_warning(generated: Generated) -> None:
+    app = analyse(start(), "corrupted.pcap", (generated[0] / "corrupted.pcap").read_bytes())
+    assert not app.error
+    assert any("damaged or cut after packet" in warning.value for warning in app.warning)
+
+
 def test_file_that_is_not_a_capture(tmp_path: Path) -> None:
     app = analyse(start(), "notes.pcap", b"this is not a capture")
     assert app.error
